@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PedatorE — Roblox Script Hub & Music</title>
+  <link rel="icon" type="image/jpeg" href="logo.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- Nền ánh sáng động -->
+  <div class="bg-orb orb-1"></div>
+  <div class="bg-orb orb-2"></div>
+  <div class="bg-grid"></div>
+
+  <!-- ========== INTRO OVERLAY: Pedator + E bay vào + Ảnh bé ========== -->
+  <div id="introOverlay" class="intro-overlay" aria-label="Intro PedatorE">
+    <div id="introStage" class="intro-stage">
+      <div class="intro-wordmark" aria-hidden="true">
+        <span id="introTextPedator" class="intro-pedator">Pedator</span>
+        <span id="introLetterE" class="intro-letter-e">E</span>
+        <span id="introShockwave" class="intro-shockwave"></span>
+      </div>
+      <div id="introBabyReveal" class="intro-baby-reveal">
+        <div class="intro-baby-ring">
+          <img class="brand-img" src="logo.jpg" alt="PedatorE logo" />
+        </div>
+        <div class="intro-baby-title">PedatorE</div>
+        <div class="intro-baby-sub">Roblox Scripts • Music Corner</div>
+      </div>
+    </div>
+    <button id="introSkipBtn" class="intro-skip-btn" type="button">Bỏ qua Intro →</button>
+  </div>
+
+  <!-- ========== HỘP THOẠI HỎI NGHE NHẠC ========== -->
+  <div id="musicPromptModal" class="overlay-modal hidden" role="dialog" aria-modal="true" aria-labelledby="musicPromptTitle">
+    <div class="glass-dialog prompt-dialog">
+      <div class="prompt-avatar">
+        <img class="brand-img" src="logo.jpg" alt="PedatorE" />
+      </div>
+      <h2 id="musicPromptTitle">Bạn có muốn nghe nhạc không?</h2>
+      <p class="muted">
+        Mở trình phát nhạc YouTube ở góc, tìm kiếm bài hát và tự động nối playlist khi lướt script (ưu tiên chế độ không quảng cáo).
+      </p>
+      <div class="prompt-actions">
+        <button id="musicYesBtn" class="btn btn-primary" type="button">🎵 Có, bật nhạc!</button>
+        <button id="musicNoBtn" class="btn btn-ghost" type="button">Không, vào trang chủ</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== INTRO COLLAB YOUTUBE ========== -->
+  <div id="collabOverlay" class="collab-overlay hidden" aria-hidden="true">
+    <div class="collab-inner">
+      <div class="collab-brand collab-left">
+        <img class="brand-img" src="logo.jpg" alt="PedatorE" />
+        <span>PedatorE</span>
+      </div>
+      <div class="collab-x">×</div>
+      <div class="collab-brand collab-right">
+        <span class="yt-badge" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="currentColor">
+            <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.3 31.3 0 0 0 0 12a31.3 31.3 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.3 31.3 0 0 0 24 12a31.3 31.3 0 0 0-.5-5.8ZM9.6 15.6V8.4l6.2 3.6-6.2 3.6Z"/>
+          </svg>
+        </span>
+        <span>YouTube</span>
+      </div>
+    </div>
+    <div class="collab-caption">Đang khởi tạo không gian nhạc • Tự động tạo playlist &amp; hạn chế quảng cáo</div>
+  </div>
+
+  <!-- ========== BANNER THÔNG BÁO (ADMIN CHỈNH ĐƯỢC) ========== -->
+  <div id="announcementBar" class="announcement-bar hidden">
+    <span id="announcementText"></span>
+    <button id="announcementClose" type="button" aria-label="Đóng thông báo">×</button>
+  </div>
+
+  <!-- ========== NAVBAR (LOGO BÉ + PEDATORE Ở GÓC TRÊN BÊN PHẢI) ========== -->
+  <header class="navbar">
+    <div class="nav-left">
+      <button id="navHomeBtn" class="nav-btn active" type="button">Trang chủ</button>
+      <button id="navFavBtn" class="nav-btn" type="button">Yêu thích</button>
+      <button id="navMusicBtn" class="nav-btn" type="button">🎵 Nhạc</button>
+      <button id="navAdminBtn" class="nav-btn nav-admin hidden" type="button">🛡️ Quản trị</button>
+
+      <div class="nav-auth">
+        <button id="navAuthBtn" class="btn btn-sm btn-primary" type="button">Đăng nhập</button>
+        <div id="userPill" class="user-pill hidden">
+          <span id="userPillName"></span>
+          <span id="userRoleBadge" class="role-badge"></span>
+          <button id="logoutBtn" class="pill-logout" type="button" title="Đăng xuất">Thoát</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- LOGO GHIM GÓC TRÊN BÊN PHẢI -->
+    <a id="brandHomeLink" href="#home" class="brand-right" title="Về trang chủ PedatorE">
+      <span class="brand-text">PedatorE</span>
+      <span class="brand-avatar-wrap">
+        <img class="brand-img" src="logo.jpg" alt="Logo PedatorE" />
+        <span class="pin-dot" title="Đã ghim"></span>
+      </span>
+    </a>
+  </header>
+
+  <!-- ========== NỘI DUNG CHÍNH ========== -->
+  <main class="container">
+    <!-- ===== TRANG CHỦ: SCRIPT HUB ===== -->
+    <section id="homeView">
+      <div class="hero">
+        <h1>Kho Script <span class="gradient-text">PedatorE</span></h1>
+        <p id="heroSubtitle" class="hero-sub">
+          Tìm kiếm nhanh các script Roblox tiện ích, xem mã nguồn Luau rõ ràng và copy 1 chạm vào clipboard.
+        </p>
+
+        <div class="search-box">
+          <svg class="search-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="7"></circle>
+            <path d="M20 20l-3.5-3.5"></path>
+          </svg>
+          <input id="scriptSearchInput" type="search" placeholder="Tìm tên script, game, tag, tác giả... (nhấn /)" autocomplete="off" />
+        </div>
+
+        <div class="stats-strip">
+          <div class="stat-pill"><strong id="statScripts">0</strong><span>Script</span></div>
+          <div class="stat-pill"><strong id="statCopies">0</strong><span>Lượt copy</span></div>
+          <div class="stat-pill"><strong id="statViews">0</strong><span>Lượt xem</span></div>
+          <div class="stat-pill"><strong id="statUsers">1</strong><span>Tài khoản</span></div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div id="categoryChips" class="chips"></div>
+        <select id="sortSelect" class="sort-select" aria-label="Sắp xếp script">
+          <option value="newest">Mới nhất</option>
+          <option value="views">Phổ biến (xem nhiều)</option>
+          <option value="copies">Copy nhiều nhất</option>
+          <option value="name">Tên A → Z</option>
+        </select>
+      </div>
+
+      <div id="scriptsGrid" class="scripts-grid"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <h3>Không tìm thấy script phù hợp</h3>
+        <p class="muted">Thử từ khóa khác hoặc chọn danh mục “Tất cả”.</p>
+      </div>
+    </section>
+
+    <!-- ===== ADMIN PANEL ===== -->
+    <section id="adminView" class="hidden">
+      <div class="admin-header">
+        <div>
+          <h2>🛡️ Bảng Điều Khiển Admin</h2>
+          <p class="muted">Đăng script mới, quản lý tài khoản và đồng bộ dữ liệu lên GitHub.</p>
+        </div>
+        <button id="adminBackHomeBtn" class="btn btn-ghost btn-sm" type="button">← Về trang chủ</button>
+      </div>
+
+      <div id="adminTabs" class="admin-tabs">
+        <button class="admin-tab active" data-tab="overview" type="button">Tổng quan</button>
+        <button class="admin-tab" data-tab="upload" type="button">Đăng / Sửa Script</button>
+        <button class="admin-tab" data-tab="scripts" type="button">Quản lý Script</button>
+        <button class="admin-tab" data-tab="users" type="button">Tài khoản</button>
+        <button class="admin-tab" data-tab="settings" type="button">Cài đặt &amp; GitHub</button>
+      </div>
+
+      <!-- Tab: Tổng quan -->
+      <div id="adminTabOverview" class="admin-pane">
+        <div class="overview-grid">
+          <div class="ov-card"><span>Tổng Script</span><strong id="ovScripts">0</strong></div>
+          <div class="ov-card"><span>Tổng lượt copy</span><strong id="ovCopies">0</strong></div>
+          <div class="ov-card"><span>Tổng lượt xem</span><strong id="ovViews">0</strong></div>
+          <div class="ov-card"><span>Tài khoản đã tạo</span><strong id="ovUsers">1</strong></div>
+        </div>
+        <div class="glass-card note-card">
+          <h4>Lưu ý nhanh cho GitHub Pages</h4>
+          <p class="muted">
+            Mọi thay đổi bạn thêm trên trình duyệt được lưu tạm trong <code>localStorage</code>.
+            Khi muốn tất cả khách truy cập thấy script mới, hãy vào tab <strong>Cài đặt &amp; GitHub → Xuất scripts.json</strong> rồi tải file đó đè lên repo GitHub của bạn.
+          </p>
+        </div>
+      </div>
+
+      <!-- Tab: Đăng / Sửa script -->
+      <div id="adminTabUpload" class="admin-pane hidden">
+        <form id="scriptForm" class="glass-card admin-form">
+          <input id="sfId" type="hidden" />
+          <div class="form-row-2">
+            <label>Tên Script *
+              <input id="sfTitle" type="text" required placeholder="VD: FPS & Ping HUD" />
+            </label>
+            <label>Game / Thể loại *
+              <input id="sfGame" type="text" list="gameSuggestions" required placeholder="Universal, UI & Visuals..." />
+              <datalist id="gameSuggestions">
+                <option value="Universal"></option>
+                <option value="Blox Fruits"></option>
+                <option value="Brookhaven"></option>
+                <option value="UI & Visuals"></option>
+                <option value="Tiện ích Studio"></option>
+              </datalist>
+            </label>
+          </div>
+          <div class="form-row-3">
+            <label>Phiên bản
+              <input id="sfVersion" type="text" value="v1.0" placeholder="v1.0" />
+            </label>
+            <label>Trạng thái
+              <select id="sfStatus">
+                <option value="Hoạt động">Hoạt động</option>
+                <option value="Cập nhật mới">Cập nhật mới</option>
+                <option value="Demo">Demo</option>
+                <option value="Đang bảo trì">Đang bảo trì</option>
+              </select>
+            </label>
+            <label>Tags (cách nhau bằng dấu phẩy)
+              <input id="sfTags" type="text" placeholder="Universal, GUI, Keyless" />
+            </label>
+          </div>
+          <label>Mô tả ngắn *
+            <textarea id="sfDesc" rows="2" required placeholder="Mô tả chức năng chính của script..."></textarea>
+          </label>
+          <label>Ghi chú / Hướng dẫn dùng
+            <input id="sfNotes" type="text" placeholder="VD: Dán vào LocalScript hoặc chạy trong Roblox Studio" />
+          </label>
+          <label>Mã nguồn Lua / Luau *
+            <textarea id="sfCode" class="code-input" rows="11" required placeholder="-- Dán mã script tại đây..."></textarea>
+          </label>
+          <div class="form-actions">
+            <button id="sfSubmitBtn" class="btn btn-primary" type="submit">Đăng Script</button>
+            <button id="sfCancelEditBtn" class="btn btn-ghost hidden" type="button">Hủy sửa</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab: Quản lý script -->
+      <div id="adminTabScripts" class="admin-pane hidden">
+        <div class="table-toolbar">
+          <input id="adminScriptFilter" type="search" placeholder="Lọc nhanh script..." />
+        </div>
+        <div class="table-wrap glass-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Tên</th>
+                <th>Thể loại</th>
+                <th>Trạng thái</th>
+                <th>Xem / Copy</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="adminScriptTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab: Quản lý tài khoản -->
+      <div id="adminTabUsers" class="admin-pane hidden">
+        <div class="table-wrap glass-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Tên đăng nhập</th>
+                <th>Vai trò</th>
+                <th>Trạng thái</th>
+                <th>Ngày tạo</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="adminUserTable"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab: Cài đặt & GitHub Sync -->
+      <div id="adminTabSettings" class="admin-pane hidden">
+        <div class="glass-card admin-form">
+          <h3>Đồng bộ dữ liệu lên GitHub</h3>
+          <div class="form-actions">
+            <button id="exportScriptsBtn" class="btn btn-primary btn-sm" type="button">⬇ Xuất scripts.json</button>
+            <label class="btn btn-ghost btn-sm file-label">
+              ⬆ Nhập scripts.json
+              <input id="importScriptsInput" type="file" accept=".json,application/json" hidden />
+            </label>
+            <button id="replayIntroBtn" class="btn btn-ghost btn-sm" type="button">▶ Xem lại Intro</button>
+            <button id="resetAllBtn" class="btn btn-danger btn-sm" type="button">Khôi phục mặc định</button>
+          </div>
+
+          <hr class="sep" />
+          <h3>Cấu hình YouTube &amp; Nhạc</h3>
+          <label>YouTube Data API v3 Key (tùy chọn — tìm kiếm nhanh &amp; chính xác nhất)
+            <input id="setYtKey" type="password" placeholder="Để trống nếu dùng API công cộng Piped / Invidious" />
+          </label>
+          <label>Danh sách Piped API (mỗi dòng 1 URL)
+            <textarea id="setPipedList" rows="3"></textarea>
+          </label>
+          <label>Danh sách Invidious API dự phòng (mỗi dòng 1 URL)
+            <textarea id="setInvidiousList" rows="2"></textarea>
+          </label>
+
+          <hr class="sep" />
+          <h3>Tùy chỉnh giao diện &amp; Intro</h3>
+          <div class="form-row-2">
+            <label>Đường dẫn logo ảnh bé
+              <input id="setLogoPath" type="text" placeholder="logo.jpg" />
+            </label>
+            <label>Dòng phụ trang chủ
+              <input id="setSubtitle" type="text" />
+            </label>
+          </div>
+          <label>Banner thông báo đầu trang (để trống để ẩn)
+            <input id="setAnnouncement" type="text" placeholder="VD: Cập nhật 2 script UI mới cho tháng 12!" />
+          </label>
+          <div class="check-row">
+            <label class="check"><input id="setIntroEnabled" type="checkbox" /> Bật intro khi mở web</label>
+            <label class="check"><input id="setCollabEnabled" type="checkbox" /> Bật intro collab YouTube</label>
+            <label class="check"><input id="setAutoFill" type="checkbox" /> Mặc định tự động nối playlist</label>
+          </div>
+          <div class="form-actions">
+            <button id="saveSettingsBtn" class="btn btn-primary" type="button">Lưu cài đặt</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>© 2026 <strong>PedatorE</strong> • Roblox Script Hub &amp; YouTube Music Corner</span>
+    <span class="muted">Lưu ý: Tài khoản demo lưu cục bộ trên trình duyệt (localStorage). Không dùng mật khẩu thật.</span>
+  </footer>
+
+  <!-- ========== MODAL CHI TIẾT SCRIPT ========== -->
+  <div id="scriptModal" class="overlay-modal hidden" role="dialog" aria-modal="true">
+    <div class="glass-dialog script-dialog">
+      <div class="modal-head">
+        <div>
+          <div class="badge-row">
+            <span id="smGame" class="chip-badge"></span>
+            <span id="smStatus" class="status-badge"></span>
+            <span id="smVersion" class="muted small"></span>
+          </div>
+          <h2 id="smTitle"></h2>
+          <p class="muted small">
+            Đăng bởi <strong id="smAuthor"></strong> • <span id="smDate"></span> •
+            <span id="smViews">0</span> xem • <span id="smCopies">0</span> copy
+          </p>
+        </div>
+        <button id="smCloseBtn" class="icon-btn" type="button" aria-label="Đóng">×</button>
+      </div>
+
+      <p id="smDesc" class="sm-desc"></p>
+      <p id="smNotes" class="sm-notes hidden"></p>
+      <div id="smTags" class="tag-row"></div>
+
+      <div class="code-box">
+        <div class="code-header">
+          <span>Luau Script</span>
+          <div class="code-actions">
+            <button id="smLikeBtn" class="btn btn-xs btn-ghost" type="button">♡ Yêu thích</button>
+            <button id="smDownloadBtn" class="btn btn-xs btn-ghost" type="button">⬇ .lua</button>
+            <button id="smCopyBtn" class="btn btn-xs btn-primary" type="button">📋 Copy Script</button>
+          </div>
+        </div>
+        <pre><code id="smCodeBlock"></code></pre>
+      </div>
+
+      <div id="smAdminActions" class="sm-admin-bar hidden">
+        <span class="muted small">Quyền Admin:</span>
+        <button id="smEditBtn" class="btn btn-xs btn-ghost" type="button">✏️ Sửa</button>
+        <button id="smDeleteBtn" class="btn btn-xs btn-danger" type="button">🗑 Xóa</button>
+      </div>
+
+      <div class="comments-sec">
+        <h4>Bình luận</h4>
+        <div id="smCommentsList" class="comments-list"></div>
+        <form id="smCommentForm" class="comment-form">
+          <input id="smCommentInput" type="text" placeholder="Viết bình luận (cần đăng nhập)..." maxlength="280" />
+          <button class="btn btn-sm btn-primary" type="submit">Gửi</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== MODAL ĐĂNG NHẬP / ĐĂNG KÝ (KHÔNG CẦN EMAIL) ========== -->
+  <div id="authModal" class="overlay-modal hidden" role="dialog" aria-modal="true">
+    <div class="glass-dialog auth-dialog">
+      <button id="authCloseBtn" class="icon-btn modal-x" type="button" aria-label="Đóng">×</button>
+      <div class="auth-logo">
+        <img class="brand-img" src="logo.jpg" alt="PedatorE" />
+        <h3>Tài khoản PedatorE</h3>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tabLogin" class="auth-tab active" type="button">Đăng nhập</button>
+        <button id="tabRegister" class="auth-tab" type="button">Đăng ký</button>
+      </div>
+
+      <div id="authError" class="auth-error hidden"></div>
+
+      <form id="loginForm" class="auth-form">
+        <label>Tên đăng nhập
+          <input id="loginUser" type="text" required autocomplete="username" placeholder="Nhập username (vd: admin)" />
+        </label>
+        <label>Mật khẩu
+          <input id="loginPass" type="password" required autocomplete="current-password" placeholder="Nhập mật khẩu" />
+        </label>
+        <button class="btn btn-primary full" type="submit">Đăng nhập</button>
+        <p class="muted small center">Không cần email • Tài khoản sẵn: <code>admin</code> / <code>admin</code></p>
+      </form>
+
+      <form id="registerForm" class="auth-form hidden">
+        <label>Tên đăng nhập (không dấu, 3–20 ký tự)
+          <input id="regUser" type="text" required minlength="3" maxlength="20" placeholder="VD: gamer123" />
+        </label>
+        <label>Mật khẩu (tối thiểu 4 ký tự)
+          <input id="regPass" type="password" required minlength="4" placeholder="Nhập mật khẩu" />
+        </label>
+        <label>Nhập lại mật khẩu
+          <input id="regPass2" type="password" required minlength="4" placeholder="Xác nhận mật khẩu" />
+        </label>
+        <button class="btn btn-primary full" type="submit">Tạo tài khoản</button>
+        <p class="muted small center">Đăng ký nhanh — không yêu cầu email.</p>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========== FLOATING MUSIC BUTTON + PLAYER Ở GÓC DƯỚI TRÁI ========== -->
+  <button id="musicFab" class="music-fab" type="button" title="Mở trình phát nhạc YouTube">
+    <span>🎵</span>
+  </button>
+
+  <aside id="musicWidget" class="music-widget hidden" aria-label="Trình phát nhạc YouTube PedatorE">
+    <!-- Thanh mini khi thu gọn -->
+    <div id="mwMiniBar" class="mw-mini hidden">
+      <button id="mwMiniPlayBtn" class="icon-btn sm" type="button" title="Phát/Tạm dừng">▶</button>
+      <span id="mwMiniTitle" class="mw-mini-title">Chưa phát bài nào</span>
+      <button id="mwMiniExpandBtn" class="icon-btn sm" type="button" title="Mở rộng">▲</button>
+    </div>
+
+    <!-- Giao diện đầy đủ -->
+    <div id="mwFull">
+      <div class="mw-head">
+        <div class="mw-brand">
+          <span class="yt-dot"></span>
+          <strong>PedatorE × YouTube</strong>
+          <span id="mwModeBadge" class="mw-badge">Ad-free ưu tiên</span>
+        </div>
+        <div class="mw-head-btns">
+          <button id="mwVideoToggleBtn" class="icon-btn sm" type="button" title="Ẩn/hiện khung video">📺</button>
+          <button id="mwMinimizeBtn" class="icon-btn sm" type="button" title="Thu gọn">▼</button>
+          <button id="mwCloseBtn" class="icon-btn sm" type="button" title="Ẩn player">×</button>
+        </div>
+      </div>
+
+      <!-- Thanh tìm kiếm bài hát luôn sẵn ở góc -->
+      <div class="mw-search-bar">
+        <input id="mwSearchInput" type="search" placeholder="Tìm tên bài hát hoặc dán link YouTube..." />
+        <button id="mwSearchBtn" class="btn btn-xs btn-primary" type="button">Tìm</button>
+      </div>
+
+      <div class="mw-tabs">
+        <button id="mwTabPlayer" class="mw-tab active" type="button">Đang phát</button>
+        <button id="mwTabSearch" class="mw-tab" type="button">Kết quả</button>
+        <button id="mwTabQueue" class="mw-tab" type="button">Playlist (<span id="mwQueueCount">0</span>)</button>
+      </div>
+
+      <!-- Tab: Đang phát -->
+      <div id="mwPanePlayer" class="mw-pane">
+        <div class="mw-now">
+          <img id="mwThumb" src="logo.jpg" alt="Ảnh bìa" />
+          <div class="mw-meta">
+            <div id="mwNowTitle" class="mw-title">Chọn hoặc tìm bài hát</div>
+            <div id="mwNowMeta" class="muted small">Sẵn sàng • Tự động nối playlist</div>
+          </div>
+        </div>
+
+        <audio id="mwAudio" preload="none"></audio>
+        <div id="mwYtContainer" class="mw-yt-box hidden"></div>
+
+        <div class="mw-progress-wrap">
+          <span id="mwTimeCur">0:00</span>
+          <input id="mwProgress" type="range" min="0" max="100" value="0" />
+          <span id="mwTimeDur">0:00</span>
+        </div>
+
+        <div class="mw-controls">
+          <button id="mwShuffleBtn" class="ctrl-btn" type="button" title="Trộn bài">🔀</button>
+          <button id="mwPrevBtn" class="ctrl-btn" type="button" title="Bài trước">⏮</button>
+          <button id="mwPlayBtn" class="ctrl-btn main" type="button" title="Phát/Tạm dừng">▶</button>
+          <button id="mwNextBtn" class="ctrl-btn" type="button" title="Bài tiếp">⏭</button>
+          <button id="mwRepeatBtn" class="ctrl-btn" type="button" title="Lặp lại">🔁</button>
+        </div>
+
+        <div class="mw-footer-row">
+          <label class="vol-wrap" title="Âm lượng">
+            <span>🔊</span>
+            <input id="mwVolume" type="range" min="0" max="1" step="0.05" value="0.8" />
+          </label>
+          <label class="auto-fill-toggle" title="Tự động thêm các bài từ kết quả tìm kiếm vào playlist">
+            <input id="mwAutoFillBtn" type="checkbox" checked />
+            <span>Tự nối playlist</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Tab: Kết quả tìm kiếm YouTube -->
+      <div id="mwPaneSearch" class="mw-pane hidden">
+        <div id="mwSearchStatus" class="muted small mw-status">Gõ tên bài hát rồi nhấn Tìm (hoặc dán link YouTube).</div>
+        <div id="mwResults" class="mw-list"></div>
+      </div>
+
+      <!-- Tab: Playlist -->
+      <div id="mwPaneQueue" class="mw-pane hidden">
+        <div class="mw-queue-top">
+          <span class="muted small">Danh sách phát tự động</span>
+          <button id="mwClearQueueBtn" class="btn btn-xs btn-ghost" type="button">Xóa hết</button>
+        </div>
+        <div id="mwQueueList" class="mw-list"></div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Toast notifications -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
