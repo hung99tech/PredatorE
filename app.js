@@ -1,11 +1,11 @@
 
-const Database_CONFIG = {
-  databaseURL: "https://predatore-default-rtdb.asia-southeast1.Databasedatabase.app",
+const FIREBASE_CONFIG = {
+  databaseURL: "https://predatore-default-rtdb.asia-southeast1.firebasedatabase.app",
   apiKey: "AIzaSyCGp9gnvNM1WhZFYEDHU851McNANFMFUAo",
   adminEmail: "admin@predatore.com",
-  // Khuyến nghị: dán User UID của admin@predatore.com (copy từ Database Console → Authentication → Users)
+  // Khuyến nghị: dán User UID của admin@predatore.com (copy từ Firebase Console → Authentication → Users)
   adminUid: "WRUisR8z4LZRHhkrBtfM0wOuHqr1",
-  // Đuôi email nội bộ dùng để ánh xạ username thành viên sang Database Email/Password Auth
+  // Đuôi email nội bộ dùng để ánh xạ username thành viên sang Firebase Email/Password Auth
   memberEmailDomain: "members.predatore.app"
 };
 
@@ -156,10 +156,10 @@ let currentView = "home"; // home | fav | admin
 let activeCategory = "Tất cả";
 let activeScriptId = null;
 
-//  sync state
+// Firebase sync state
 let fbAuth = null;                  // { idToken, refreshToken, expiresAt, email, localId }
 let fbRemoteScriptsState = "idle";  // idle | loaded | empty | error
-let fbHasEverSyncedScripts = false; // true khi  đã từng có dữ liệu hoặc admin đã lưu/xóa
+let fbHasEverSyncedScripts = false; // true khi Firebase đã từng có dữ liệu hoặc admin đã lưu/xóa
 let fbScriptsES = null;
 let fbCommentsES = null;
 let fbPollTimer = null;
@@ -247,8 +247,8 @@ function mergeUniqueUrls(saved, defaults) {
   return out;
 }
 
-/* =====  HELPERS (REST API + SSE REAL-TIME, ZERO SDK) ===== */
-const FB_DB = _CONFIG.databaseURL.replace(/\/+$/, "");
+/* ===== FIREBASE HELPERS (REST API + SSE REAL-TIME, ZERO SDK) ===== */
+const FB_DB = FIREBASE_CONFIG.databaseURL.replace(/\/+$/, "");
 
 function fbSafeKey(id) {
   return String(id || "").trim().replace(/[.#$\[\]\/]/g, "-") || `script-${Date.now().toString(36)}`;
@@ -308,7 +308,7 @@ function sortScriptsList(list, sortMode = "newest") {
   return arr;
 }
 
-function normalizeScripts(data) {
+function normalizeFirebaseScripts(data) {
   if (!data) return [];
   const out = [];
   if (Array.isArray(data)) {
@@ -383,22 +383,22 @@ function syncCommentsArrayFromMap(scriptId) {
 
 function isRootAdminAuth(auth = fbAuth) {
   if (!auth || !auth.idToken) return false;
-  const configuredUid = String(_CONFIG.adminUid || "").trim();
+  const configuredUid = String(FIREBASE_CONFIG.adminUid || "").trim();
   if (configuredUid && !configuredUid.startsWith("THAY_BANG")) {
     return String(auth.localId || "") === configuredUid;
   }
-  return String(auth.email || "").toLowerCase() === String(_CONFIG.adminEmail || "").toLowerCase();
+  return String(auth.email || "").toLowerCase() === String(FIREBASE_CONFIG.adminEmail || "").toLowerCase();
 }
 
 function isRootAdminProfile(u) {
   if (!u) return false;
-  const configuredUid = String(_CONFIG.adminUid || "").trim();
+  const configuredUid = String(FIREBASE_CONFIG.adminUid || "").trim();
   if (configuredUid && !configuredUid.startsWith("THAY_BANG") && String(u.uid || "") === configuredUid) return true;
   return String(u.username || "").toLowerCase() === "admin" && u.role === "admin";
 }
 
 function usernameToMemberEmail(username) {
-  return `${String(username || "").trim().toLowerCase()}@${_CONFIG.memberEmailDomain}`;
+  return `${String(username || "").trim().toLowerCase()}@${FIREBASE_CONFIG.memberEmailDomain}`;
 }
 
 function normalizeMemberObj(raw, fallbackUid) {
@@ -472,7 +472,7 @@ function translateFbAuthError(code, context = "login") {
     case "INVALID_PASSWORD":
     case "EMAIL_NOT_FOUND":
       return context === "admin"
-        ? `Sai mật khẩu hoặc chưa tạo tài khoản ${_CONFIG.adminEmail} trong Database.`
+        ? `Sai mật khẩu hoặc chưa tạo tài khoản ${FIREBASE_CONFIG.adminEmail} trong Database.`
         : "Sai tên đăng nhập hoặc mật khẩu.";
     case "EMAIL_EXISTS":
       return "Tên đăng nhập (hoặc email) này đã được đăng ký.";
@@ -523,7 +523,7 @@ function saveFbAuthFromResponse(data, fallbackEmail) {
 }
 
 async function fbSignInWithPassword(email, password, context = "login") {
-  const url = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(_CONFIG.apiKey)}`;
+  const url = `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`;
   const res = await fbFetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -540,7 +540,7 @@ async function fbSignInWithPassword(email, password, context = "login") {
 }
 
 async function fbSignUpWithPassword(email, password) {
-  const url = `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(_CONFIG.apiKey)}`;
+  const url = `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`;
   const res = await fbFetchWithTimeout(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -559,7 +559,7 @@ async function fbSignUpWithPassword(email, password) {
 async function fbDeleteAccountByToken(idToken) {
   if (!idToken) return false;
   try {
-    const url = `https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${encodeURIComponent(_CONFIG.apiKey)}`;
+    const url = `https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`;
     const res = await fbFetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -574,7 +574,7 @@ async function fbDeleteAccountByToken(idToken) {
 async function refreshFbToken() {
   if (!fbAuth || !fbAuth.refreshToken) return null;
   try {
-    const url = `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(_CONFIG.apiKey)}`;
+    const url = `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(FIREBASE_CONFIG.apiKey)}`;
     const res = await fbFetchWithTimeout(url, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -685,7 +685,7 @@ async function fetchRemoteScripts(showToast = false) {
   try {
     const data = await fbDbRequest("scripts", { timeout: 8000 }, false);
     if (data && typeof data === "object") {
-      const normalized = normalizeScripts(data);
+      const normalized = normalizeFirebaseScripts(data);
       if (normalized.length > 0) {
         scripts = normalized;
         fbRemoteScriptsState = "loaded";
@@ -811,7 +811,7 @@ async function verifyCurrentMemberSession() {
           role: "member",
           uid: norm.uid,
           email: fbAuth.email || "",
-          isMember: true
+          isFirebaseMember: true
         };
         writeLS(STORAGE.SESSION, session);
         updateAuthUI();
@@ -831,12 +831,12 @@ async function verifyCurrentMemberSession() {
   return fbMemberCheckPromise;
 }
 
-async function pushAllScriptsToDatabase(silent = false) {
+async function pushAllScriptsToFirebase(silent = false) {
   const map = scriptsArrayToMap(scripts);
   await fbDbRequest("scripts", { method: "PUT", body: map }, true);
   fbRemoteScriptsState = Object.keys(map).length > 0 ? "loaded" : "empty";
   fbHasEverSyncedScripts = true;
-  scripts = normalizeDatabaseScripts(map);
+  scripts = normalizeFirebaseScripts(map);
   writeLS(STORAGE.SCRIPTS, scripts);
   syncUiAfterScriptsChange();
   if (!silent) toast(`Đã đồng bộ toàn bộ ${scripts.length} script lên Database!`);
@@ -874,7 +874,7 @@ function applyScriptsSseEvent(type, payload) {
           updateFbSyncBar();
         }
       } else {
-        const normalized = normalizeDatabaseScripts(data);
+        const normalized = normalizeFirebaseScripts(data);
         if (normalized.length > 0) {
           scripts = normalized;
           fbRemoteScriptsState = "loaded";
@@ -895,7 +895,7 @@ function applyScriptsSseEvent(type, payload) {
           if (norm) map[norm.id] = norm;
         }
       });
-      scripts = normalizeDatabaseScripts(map);
+      scripts = normalizeFirebaseScripts(map);
       fbHasEverSyncedScripts = true;
       fbRemoteScriptsState = scripts.length ? "loaded" : "empty";
       writeLS(STORAGE.SCRIPTS, scripts);
@@ -1135,7 +1135,7 @@ async function startUsersRealtime() {
   }
 }
 
-function startDatabaseRealtime() {
+function startFirebaseRealtime() {
   if (typeof window.EventSource !== "function") {
     startFallbackPolling();
     return;
@@ -1214,7 +1214,7 @@ function injectFbSyncBar() {
     btn.disabled = true;
     btn.textContent = "Đang đồng bộ...";
     try {
-      await pushAllScriptsToDatabase(false);
+      await pushAllScriptsToFirebase(false);
     } catch (err) {
       if (err.message === "AUTH_REQUIRED" || err.status === 401) handleFbSessionExpired();
       else toast(formatFbWriteError(err));
@@ -1246,16 +1246,16 @@ function updateFbSyncBar() {
 
   if (fbRemoteUsersState === "denied") {
     dot.style.background = "#feca57";
-    txt.textContent = `Database (${Database_CONFIG.adminEmail}) • ${scripts.length} script${userPart}`;
+    txt.textContent = `Firebase (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart}`;
   } else if (fbRemoteScriptsState === "loaded") {
     dot.style.background = "#2ed573";
-    txt.textContent = `Database đã kết nối (${Database_CONFIG.adminEmail}) • ${scripts.length} script${userPart} đồng bộ trực tiếp mọi thiết bị.`;
+    txt.textContent = `Database đã kết nối (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart} đồng bộ trực tiếp mọi thiết bị.`;
   } else if (fbRemoteScriptsState === "empty") {
     dot.style.background = "#feca57";
     txt.textContent = "Database hiện chưa có dữ liệu script — bấm “Đồng bộ tất cả lên Database” hoặc đăng script mới.";
   } else if (fbRemoteScriptsState === "error") {
     dot.style.background = "#ff6b6b";
-    txt.textContent = "Chưa kết nối được Database Realtime Database — đang hiển thị bản lưu tạm.";
+    txt.textContent = "Chưa kết nối được Firebase Realtime Database — đang hiển thị bản lưu tạm.";
   } else {
     dot.style.background = "#74b9ff";
     txt.textContent = "Đang kết nối Realtime Database...";
@@ -1274,7 +1274,7 @@ async function initData() {
   favs = readLS(STORAGE.FAVS, []);
   queue = readLS(STORAGE.QUEUE, []);
 
-  // Khôi phục & xác minh phiên Database Auth (áp dụng cho cả Admin lẫn Thành viên)
+  // Khôi phục & xác minh phiên Firebase Auth (áp dụng cho cả Admin lẫn Thành viên)
   fbAuth = readLS(STORAGE.FB_AUTH, null);
   session = readLS(STORAGE.SESSION, null);
   let needReloginNotice = false;
@@ -1287,7 +1287,7 @@ async function initData() {
       needReloginNotice = true;
       reloginNoticeText = "Phiên đăng nhập đã hết hạn — vui lòng đăng nhập lại!";
     } else if (isRootAdminAuth(fbAuth)) {
-      const adminEmailLower = Database_CONFIG.adminEmail.toLowerCase();
+      const adminEmailLower = FIREBASE_CONFIG.adminEmail.toLowerCase();
       const displayName = (fbAuth.email || "").toLowerCase() === adminEmailLower
         ? "admin"
         : (session.username || String(fbAuth.email || "admin").split("@")[0]);
@@ -1295,8 +1295,8 @@ async function initData() {
         username: displayName,
         role: "admin",
         uid: fbAuth.localId || "",
-        email: fbAuth.email || Database_CONFIG.adminEmail,
-        isDatabaseAdmin: true
+        email: fbAuth.email || FIREBASE_CONFIG.adminEmail,
+        isFirebaseAdmin: true
       };
       writeLS(STORAGE.SESSION, session);
     } else {
@@ -1305,13 +1305,13 @@ async function initData() {
         role: "member",
         uid: fbAuth.localId || "",
         email: fbAuth.email || "",
-        isDatabaseMember: true
+        isFirebaseMember: true
       };
       writeLS(STORAGE.SESSION, session);
       await verifyCurrentMemberSession();
     }
   } else if (session || fbAuth) {
-    // Loại bỏ phiên đăng nhập localStorage cũ không có Database token
+    // Loại bỏ phiên đăng nhập localStorage cũ không có Firebase token
     clearLocalAuthState();
     needReloginNotice = true;
     reloginNoticeText = "Hệ thống thành viên đã chuyển sang Cloud Google! — vui lòng đăng nhập hoặc đăng ký lại!";
@@ -1334,11 +1334,11 @@ async function initData() {
     return structuredClone(FALLBACK_SCRIPTS).map((x, i) => normalizeScriptObj(x, x?.id || `fb-${i}`));
   };
 
-  // Ưu tiên dữ liệu từ Database Realtime Database để mọi máy thấy giống nhau
+  // Ưu tiên dữ liệu từ Firebase Realtime Database để mọi máy thấy giống nhau
   try {
     const remoteScripts = await fbDbRequest("scripts", { timeout: 8000 }, false);
     if (remoteScripts && typeof remoteScripts === "object") {
-      const normalized = normalizeDatabaseScripts(remoteScripts);
+      const normalized = normalizeFirebaseScripts(remoteScripts);
       if (normalized.length > 0) {
         scripts = normalized;
         fbRemoteScriptsState = "loaded";
@@ -1357,7 +1357,7 @@ async function initData() {
     scripts = await loadFallbackScripts();
   }
 
-  // Tải bình luận từ Database
+  // Tải bình luận từ Firebase
   const okComments = await fetchRemoteComments();
   if (!okComments) {
     comments = readLS(STORAGE.COMMENTS, {});
@@ -1376,7 +1376,7 @@ async function initData() {
   updateFbSyncBar();
   $("mwAutoFillBtn").checked = Boolean(settings.autoFill);
 
-  startDatabaseRealtime();
+  startFirebaseRealtime();
   if (isAdmin()) startUsersRealtime();
 
   if (needReloginNotice) {
@@ -1739,7 +1739,7 @@ function renderComments(scriptId) {
   `).join("");
 }
 
-/* ===== AUTH (Database AUTHENTICATION) ===== */
+/* ===== AUTH (FIREBASE AUTHENTICATION) ===== */
 function isAdmin() {
   return Boolean(session && session.role === "admin" && isRootAdminAuth(fbAuth));
 }
@@ -1797,10 +1797,10 @@ async function handleLogin(e) {
   const pass = $("loginPass").value;
   if (!rawUser || !pass) return showAuthError("Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.");
 
-  const adminEmailLower = Database_CONFIG.adminEmail.toLowerCase();
+  const adminEmailLower = FIREBASE_CONFIG.adminEmail.toLowerCase();
   const isAdminLabel = lowerUser === "admin" || lowerUser === adminEmailLower;
   const email = lowerUser === "admin"
-    ? Database_CONFIG.adminEmail
+    ? FIREBASE_CONFIG.adminEmail
     : (rawUser.includes("@") ? rawUser : usernameToMemberEmail(rawUser));
   const ctx = isAdminLabel ? "admin" : "login";
 
@@ -1824,7 +1824,7 @@ async function handleLogin(e) {
         role: "admin",
         uid: auth.localId || "",
         email: auth.email,
-        isDatabaseAdmin: true
+        isFirebaseAdmin: true
       };
       writeLS(STORAGE.SESSION, session);
       updateAuthUI();
@@ -1837,7 +1837,7 @@ async function handleLogin(e) {
       fetchRemoteUsers(false);
       startUsersRealtime();
 
-      // Kiểm tra trạng thái Database sau khi đăng nhập (tránh mất dữ liệu cũ đã lưu trên máy)
+      // Kiểm tra trạng thái Firebase sau khi đăng nhập (tránh mất dữ liệu cũ đã lưu trên máy)
       if (fbRemoteScriptsState !== "loaded") {
         const prevScripts = [...scripts];
         await fetchRemoteScripts(false);
@@ -1848,7 +1848,7 @@ async function handleLogin(e) {
           );
           if (doSeed) {
             try {
-              await pushAllScriptsToDatabase(false);
+              await pushAllScriptsToFirebase(false);
             } catch (err) {
               toast(formatFbWriteError(err));
             }
@@ -1858,7 +1858,7 @@ async function handleLogin(e) {
       return;
     }
 
-    // Thành viên: đọc hồ sơ users/{uid} từ Database Realtime Database để lấy username & kiểm tra trạng thái khóa
+    // Thành viên: đọc hồ sơ users/{uid} từ Firebase Realtime Database để lấy username & kiểm tra trạng thái khóa
     let profile = null;
     try {
       profile = await fbDbRequest(`users/${encodeURIComponent(auth.localId)}`, { timeout: 8000 }, true);
@@ -1893,7 +1893,7 @@ async function handleLogin(e) {
       role: "member",
       uid: norm.uid,
       email: auth.email || "",
-      isDatabaseMember: true
+      isFirebaseMember: true
     };
     writeLS(STORAGE.SESSION, session);
     stopUsersRealtime();
@@ -1929,7 +1929,7 @@ async function handleRegister(e) {
     return showAuthError("Tên đăng nhập 'admin' được giữ riêng cho quản trị viên.");
   }
   if (p1.length < 6) {
-    return showAuthError("Mật khẩu tối thiểu 6 ký tự (theo yêu cầu của Database Authentication).");
+    return showAuthError("Mật khẩu tối thiểu 6 ký tự.");
   }
   if (p1 !== p2) {
     return showAuthError("Mật khẩu xác nhận không khớp.");
@@ -1944,7 +1944,7 @@ async function handleRegister(e) {
   $("authError").classList.add("hidden");
 
   try {
-    // Kiểm tra nhanh trùng username nếu Rules mở đọc usernames (lỗi bỏ qua, Database Auth vẫn chặn trùng chắc chắn)
+    // Kiểm tra nhanh trùng username nếu Rules mở đọc usernames (lỗi bỏ qua, Firebase Auth vẫn chặn trùng chắc chắn)
     try {
       const existingUid = await fbDbRequest(`usernames/${encodeURIComponent(lower)}`, { timeout: 5000 }, false);
       if (existingUid) {
@@ -1986,7 +1986,7 @@ async function handleRegister(e) {
       role: "member",
       uid: auth.localId,
       email: auth.email || syntheticEmail,
-      isDatabaseMember: true
+      isFirebaseMember: true
     };
     writeLS(STORAGE.SESSION, session);
 
@@ -1999,10 +1999,10 @@ async function handleRegister(e) {
     renderUserCounts();
     $("authModal").classList.add("hidden");
     $("registerForm").reset();
-    toast(`Đăng ký thành công trên Database! Chào @${username}`);
+    toast(`Đăng ký thành công! Chào @${username}`);
   } catch (err) {
     if (err.name === "AbortError" || /failed to fetch|network/i.test(String(err.message))) {
-      showAuthError("Không kết nối được tới Database. Kiểm tra lại mạng internet.");
+      showAuthError("Không kết nối được!. Kiểm tra lại mạng internet.");
     } else {
       showAuthError(err.message || "Đăng ký Database thất bại.");
     }
@@ -2161,7 +2161,7 @@ function renderAdminUserTable() {
       <td><span class="role-badge admin">admin</span></td>
       <td>Hoạt động</td>
       <td>—</td>
-      <td><span class="muted small">Admin gốc Database (${esc(Database_CONFIG.adminEmail)})</span></td>
+      <td><span class="muted small">Admin gốc Database (${esc(FIREBASE_CONFIG.adminEmail)})</span></td>
     </tr>
   `;
 
@@ -3291,7 +3291,7 @@ function bindEvents() {
     reader.onload = async () => {
       try {
         const parsed = JSON.parse(reader.result);
-        const normalized = normalizeDatabaseScripts(parsed);
+        const normalized = normalizeFirebaseScripts(parsed);
         if (!normalized.length && !(Array.isArray(parsed) || (parsed && typeof parsed === "object"))) {
           throw new Error("Invalid JSON");
         }
@@ -3300,7 +3300,7 @@ function bindEvents() {
         if (isAdmin() && fbAuth) {
           if (confirm(`Đã đọc ${scripts.length} script từ file. Bạn có muốn đồng bộ đè lên Database ngay không?`)) {
             try {
-              await pushAllScriptsToDatabase(false);
+              await pushAllScriptsToFirebase(false);
             } catch (err) {
               if (err.message === "AUTH_REQUIRED" || err.status === 401) handleFbSessionExpired();
               else toast(formatFbWriteError(err));
