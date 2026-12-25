@@ -1,19 +1,10 @@
-/* =====================================================================
-   PedatorE — Roblox Script Hub & YouTube Music Corner (v4 - Firebase Auth)
-   - Firebase Authentication cho cả Admin lẫn Thành viên (REST API, không SDK)
-   - Đồng bộ thời gian thực scripts, comments & users qua Realtime Database
-   - Không lưu danh sách tài khoản / mật khẩu trong localStorage
-   - Admin gốc: gõ "admin" hoặc "admin@predatore.com" + mật khẩu Firebase
-   - Thành viên: đăng ký username (mật khẩu >= 6 ký tự) ánh xạ email nội bộ
-   - Giữ nguyên: Playlist "Danh sách kết hợp" (YouTube Mix) & xoay vòng server
-   ===================================================================== */
 
 const FIREBASE_CONFIG = {
   databaseURL: "https://predatore-default-rtdb.asia-southeast1.firebasedatabase.app",
   apiKey: "AIzaSyCGp9gnvNM1WhZFYEDHU851McNANFMFUAo",
   adminEmail: "admin@predatore.com",
   // Khuyến nghị: dán User UID của admin@predatore.com (copy từ Firebase Console → Authentication → Users)
-  adminUid: "",
+  adminUid: "WRUisR8z4LZRHhkrBtfM0wOuHqr1",
   // Đuôi email nội bộ dùng để ánh xạ username thành viên sang Firebase Email/Password Auth
   memberEmailDomain: "members.predatore.app"
 };
@@ -481,29 +472,29 @@ function translateFbAuthError(code, context = "login") {
     case "INVALID_PASSWORD":
     case "EMAIL_NOT_FOUND":
       return context === "admin"
-        ? `Sai mật khẩu hoặc chưa tạo tài khoản ${FIREBASE_CONFIG.adminEmail} trong Firebase Authentication.`
+        ? `Sai mật khẩu hoặc chưa tạo tài khoản ${FIREBASE_CONFIG.adminEmail} trong Database.`
         : "Sai tên đăng nhập hoặc mật khẩu.";
     case "EMAIL_EXISTS":
       return "Tên đăng nhập (hoặc email) này đã được đăng ký.";
     case "WEAK_PASSWORD":
-      return "Mật khẩu quá yếu — Firebase yêu cầu tối thiểu 6 ký tự.";
+      return "Mật khẩu quá yếu — Yêu cầu tối thiểu 6 ký tự.";
     case "INVALID_EMAIL":
       return "Tên đăng nhập hoặc email không hợp lệ.";
     case "TOO_MANY_ATTEMPTS_TRY_LATER":
       return "Thử quá nhiều lần, vui lòng đợi vài phút rồi thử lại.";
     case "USER_DISABLED":
-      return "Tài khoản này đã bị vô hiệu hóa trên Firebase.";
+      return "Tài khoản này đã bị vô hiệu hóa trên Database.";
     case "OPERATION_NOT_ALLOWED":
-      return "Chưa bật phương thức Email/Password trong Firebase Authentication → Sign-in method.";
+      return "Chưa bật phương thức Email/Password trong Database Authentication → Sign-in method.";
     case "ADMIN_ONLY_OPERATION":
-      return "Firebase đang tắt tự đăng ký tài khoản mới — hãy bật User actions → Enable create (sign-up) trong Firebase Authentication → Settings.";
+      return "Database đang tắt tự đăng ký tài khoản mới!";
     case "API_KEY_INVALID":
     case "INVALID_API_KEY":
-      return "Web API Key Firebase không hợp lệ.";
+      return "Web API Key Database không hợp lệ.";
     case "NETWORK_REQUEST_FAILED":
-      return "Không kết nối được tới Firebase. Kiểm tra lại mạng internet.";
+      return "Không kết nối được tới Database. Kiểm tra lại mạng internet.";
     default:
-      return code ? `Lỗi Firebase Auth: ${code}` : "Không xác thực được với Firebase.";
+      return code ? `Lỗi Database Auth: ${code}` : "Không xác thực được với Database.";
   }
 }
 
@@ -626,8 +617,8 @@ function handleFbSessionExpired(customMsg = "") {
   updateFbSyncBar();
   if (currentView === "admin") goHome();
   toast(customMsg || (wasAdmin
-    ? "Phiên Admin Firebase đã hết hạn — vui lòng đăng nhập lại!"
-    : "Phiên đăng nhập Firebase đã hết hạn — vui lòng đăng nhập lại!"));
+    ? "Phiên Admin Database đã hết hạn — vui lòng đăng nhập lại!"
+    : "Phiên đăng nhập Database đã hết hạn — vui lòng đăng nhập lại!"));
   openAuthModal("login");
 }
 
@@ -677,17 +668,17 @@ async function fbDbRequest(path, options = {}, requireAuth = false) {
 }
 
 function formatFbWriteError(err) {
-  if (!err) return "Lỗi không xác định khi lưu lên Firebase.";
+  if (!err) return "Lỗi không xác định khi lưu lên Database.";
   if (err.message === "AUTH_REQUIRED" || err.status === 401) {
-    return "Phiên Admin Firebase hết hạn — vui lòng đăng nhập lại.";
+    return "Phiên Admin Database hết hạn — vui lòng đăng nhập lại.";
   }
   if (err.status === 403 || /permission denied/i.test(String(err.message))) {
-    return "Firebase từ chối quyền truy cập (403). Kiểm tra lại Rules Realtime Database và đăng nhập đúng tài khoản Admin.";
+    return "Database từ chối quyền truy cập (403). Kiểm tra lại Rules Realtime Database và đăng nhập đúng tài khoản Admin.";
   }
   if (err.name === "AbortError") {
-    return "Kết nối Firebase bị quá thời gian (timeout). Kiểm tra lại mạng internet.";
+    return "Kết nối bị quá thời gian (timeout). Kiểm tra lại mạng internet.";
   }
-  return `Không lưu được lên Firebase: ${err.message || err}`;
+  return `Không lưu được lên Database: ${err.message || err}`;
 }
 
 async function fetchRemoteScripts(showToast = false) {
@@ -715,12 +706,12 @@ async function fetchRemoteScripts(showToast = false) {
       }
     }
     syncUiAfterScriptsChange();
-    if (showToast) toast("Đã tải lại dữ liệu mới nhất từ Firebase!");
+    if (showToast) toast("Đã tải lại dữ liệu mới nhất từ Database!");
     return true;
   } catch (err) {
     fbRemoteScriptsState = "error";
     updateFbSyncBar();
-    if (showToast) toast("Không tải được từ Firebase — kiểm tra mạng internet.");
+    if (showToast) toast("Không tải được — kiểm tra mạng internet.");
     return false;
   }
 }
@@ -762,7 +753,7 @@ async function fetchRemoteUsers(showToast = false) {
     renderUserCounts();
     if (currentView === "admin") renderAdminUserTable();
     updateFbSyncBar();
-    if (showToast) toast(`Đã tải ${getMemberRowsOnly().length} thành viên từ Firebase!`);
+    if (showToast) toast(`Đã tải ${getMemberRowsOnly().length} thành viên từ Database!`);
     return true;
   } catch (err) {
     if (err.message === "AUTH_REQUIRED" || err.status === 401) {
@@ -776,7 +767,7 @@ async function fetchRemoteUsers(showToast = false) {
         users = [];
         if (currentView === "admin") renderAdminUserTable();
         updateFbSyncBar();
-        if (showToast) toast("Firebase chặn đọc nhánh users (403) — kiểm tra lại Rules!");
+        if (showToast) toast("Database chặn đọc nhánh users (403) — kiểm tra lại Rules!");
       }
       renderUserCounts();
       return false;
@@ -785,7 +776,7 @@ async function fetchRemoteUsers(showToast = false) {
       fbRemoteUsersState = "error";
       if (currentView === "admin") renderAdminUserTable();
       updateFbSyncBar();
-      if (showToast) toast("Không tải được danh sách thành viên từ Firebase.");
+      if (showToast) toast("Không tải được danh sách thành viên từ Database.");
     }
     return false;
   }
@@ -810,7 +801,7 @@ async function verifyCurrentMemberSession() {
         clearLocalAuthState();
         updateAuthUI();
         renderUserCounts();
-        toast("Tài khoản của bạn đã bị Admin khóa.");
+        toast("Tài khoản của bạn đã bị Admin đá!.");
         return false;
       }
       const norm = normalizeMemberObj(profile, fbAuth.localId);
@@ -848,7 +839,7 @@ async function pushAllScriptsToFirebase(silent = false) {
   scripts = normalizeFirebaseScripts(map);
   writeLS(STORAGE.SCRIPTS, scripts);
   syncUiAfterScriptsChange();
-  if (!silent) toast(`Đã đồng bộ toàn bộ ${scripts.length} script lên Firebase!`);
+  if (!silent) toast(`Đã đồng bộ toàn bộ ${scripts.length} script lên Database!`);
 }
 
 function syncUiAfterScriptsChange() {
@@ -1200,7 +1191,7 @@ function injectFbSyncBar() {
   bar.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span id="fbSyncDot" style="width:9px;height:9px;border-radius:50%;background:#6c757d;display:inline-block"></span>
-      <span id="fbSyncText">Đang kiểm tra kết nối Firebase...</span>
+      <span id="fbSyncText">Đang kiểm tra kết nối Databasse...</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <button id="fbPullBtn" class="btn btn-xs btn-ghost" type="button">↻ Tải lại Firebase</button>
@@ -1218,7 +1209,7 @@ function injectFbSyncBar() {
   });
   $("fbPushAllBtn").addEventListener("click", async () => {
     if (!isAdmin()) return;
-    if (!confirm(`Đẩy toàn bộ ${scripts.length} script hiện có trên màn hình lên Firebase (ghi đè dữ liệu cũ trên Firebase)?`)) return;
+    if (!confirm(`Đẩy toàn bộ ${scripts.length} script hiện có trên màn hình lên Database (ghi đè dữ liệu cũ trên Database)?`)) return;
     const btn = $("fbPushAllBtn");
     btn.disabled = true;
     btn.textContent = "Đang đồng bộ...";
@@ -1229,7 +1220,7 @@ function injectFbSyncBar() {
       else toast(formatFbWriteError(err));
     } finally {
       btn.disabled = false;
-      btn.textContent = "☁ Đồng bộ tất cả lên Firebase";
+      btn.textContent = "☁ Đồng bộ tất cả lên Database";
     }
   });
 }
@@ -1242,7 +1233,7 @@ function updateFbSyncBar() {
 
   if (!isAdmin() || !fbAuth) {
     dot.style.background = "#ff6b6b";
-    txt.textContent = "Chưa xác thực Admin Firebase — vui lòng đăng nhập lại để đăng/sửa/xóa script.";
+    txt.textContent = "Chưa xác thực Admin — vui lòng đăng nhập lại để đăng/sửa/xóa script.";
     if (pushBtn) pushBtn.disabled = true;
     return;
   }
@@ -1258,16 +1249,16 @@ function updateFbSyncBar() {
     txt.textContent = `Firebase (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart}`;
   } else if (fbRemoteScriptsState === "loaded") {
     dot.style.background = "#2ed573";
-    txt.textContent = `Firebase đã kết nối (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart} đồng bộ trực tiếp mọi thiết bị.`;
+    txt.textContent = `Database đã kết nối (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart} đồng bộ trực tiếp mọi thiết bị.`;
   } else if (fbRemoteScriptsState === "empty") {
     dot.style.background = "#feca57";
-    txt.textContent = "Firebase hiện chưa có dữ liệu script — bấm “Đồng bộ tất cả lên Firebase” hoặc đăng script mới.";
+    txt.textContent = "Database hiện chưa có dữ liệu script — bấm “Đồng bộ tất cả lên Database” hoặc đăng script mới.";
   } else if (fbRemoteScriptsState === "error") {
     dot.style.background = "#ff6b6b";
     txt.textContent = "Chưa kết nối được Firebase Realtime Database — đang hiển thị bản lưu tạm.";
   } else {
     dot.style.background = "#74b9ff";
-    txt.textContent = "Đang kết nối Firebase Realtime Database...";
+    txt.textContent = "Đang kết nối Realtime Database...";
   }
 }
 
@@ -1287,14 +1278,14 @@ async function initData() {
   fbAuth = readLS(STORAGE.FB_AUTH, null);
   session = readLS(STORAGE.SESSION, null);
   let needReloginNotice = false;
-  let reloginNoticeText = "Vui lòng đăng nhập lại bằng Firebase Auth!";
+  let reloginNoticeText = "Vui lòng đăng nhập lại bằng Database Auth!";
 
   if (session && fbAuth && fbAuth.idToken) {
     const token = await getValidFbToken(false);
     if (!token) {
       clearLocalAuthState();
       needReloginNotice = true;
-      reloginNoticeText = "Phiên đăng nhập Firebase đã hết hạn — vui lòng đăng nhập lại!";
+      reloginNoticeText = "Phiên đăng nhập đã hết hạn — vui lòng đăng nhập lại!";
     } else if (isRootAdminAuth(fbAuth)) {
       const adminEmailLower = FIREBASE_CONFIG.adminEmail.toLowerCase();
       const displayName = (fbAuth.email || "").toLowerCase() === adminEmailLower
@@ -1323,7 +1314,7 @@ async function initData() {
     // Loại bỏ phiên đăng nhập localStorage cũ không có Firebase token
     clearLocalAuthState();
     needReloginNotice = true;
-    reloginNoticeText = "Hệ thống thành viên đã chuyển sang Firebase Auth — vui lòng đăng nhập hoặc đăng ký lại!";
+    reloginNoticeText = "Hệ thống thành viên đã chuyển sang Cloud Google! — vui lòng đăng nhập hoặc đăng ký lại!";
   }
 
   const localLegacyScripts = readLS(STORAGE.SCRIPTS, null);
