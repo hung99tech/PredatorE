@@ -1883,7 +1883,7 @@ async function handleLogin(e) {
     if (profile.banned) {
       clearLocalAuthState();
       updateAuthUI();
-      showAuthError("Tài khoản này đã bị Admin khóa.");
+      showAuthError("Tài khoản đã bị cấm! Liên hệ Admin để được hỗ trợ.");
       return;
     }
 
