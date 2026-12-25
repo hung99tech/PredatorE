@@ -169,6 +169,11 @@ let fbRemoteUsersState = "idle";    // idle | loaded | empty | denied | error
 let fbUsersES = null;
 let fbUsersPollTimer = null;
 let fbMemberCheckPromise = null;
+let fbMemberES = null;
+let fbMemberPollTimer = null;
+let banSequenceActive = false;
+let banCountdownTimer = null;
+let banIntroTimers = [];
 
 // Music player & Mix state
 let lastSearchResults = [];
@@ -180,8 +185,14 @@ let shuffleOn = false;
 let repeatOn = false;
 let videoVisible = false;
 let ytPlayer = null;
+let ytPlayerReady = false;
+let ytPendingVideoId = null;
+let ytApiLoading = false;
 let activePlayMode = "none"; // none | audio | iframe
+let wantsPlaying = false;
+let endedHandledForSeq = -1;
 let ytProgressTimer = null;
+const audioStreamCache = new Map(); // videoId -> { audioUrl, related, ts }
 
 // Network resilience: cache + cooldown + round-robin + abort sequence
 const searchCache = new Map();       // queryLower -> { ts, items, sourceLabel }
@@ -459,9 +470,231 @@ function clearLocalAuthState() {
   writeLS(STORAGE.FB_AUTH, null);
   writeLS(STORAGE.SESSION, null);
   stopUsersRealtime();
+  stopMemberBanWatcher();
   fbUsersMap = {};
   users = [];
   fbRemoteUsersState = "idle";
+}
+
+/* ===== REAL-TIME BAN WATCHER & INTRO BỊ CẤM (15s AUTO-KICK) ===== */
+function stopMemberBanWatcher() {
+  if (fbMemberPollTimer) {
+    clearInterval(fbMemberPollTimer);
+    fbMemberPollTimer = null;
+  }
+  if (fbMemberES) {
+    try { fbMemberES.close(); } catch {}
+    fbMemberES = null;
+  }
+}
+
+function startMemberBanPolling() {
+  if (fbMemberPollTimer || !session || !fbAuth || isRootAdminAuth(fbAuth)) return;
+  fbMemberPollTimer = setInterval(() => {
+    if (!session || !fbAuth || isRootAdminAuth(fbAuth) || banSequenceActive) return;
+    verifyCurrentMemberSession();
+  }, 6000);
+}
+
+async function startMemberBanWatcher() {
+  stopMemberBanWatcher();
+  if (!session || !fbAuth || isRootAdminAuth(fbAuth) || !fbAuth.localId) return;
+
+  startMemberBanPolling();
+
+  if (typeof window.EventSource !== "function") return;
+  const token = await getValidFbToken(false);
+  if (!token || !fbAuth || !fbAuth.localId) return;
+
+  try {
+    const uid = encodeURIComponent(fbAuth.localId);
+    fbMemberES = new EventSource(`${FB_DB}/users/${uid}.json?auth=${encodeURIComponent(token)}`);
+
+    const handleMemberProfileUpdate = (rawEventData) => {
+      if (banSequenceActive || !session || isRootAdminAuth(fbAuth)) return;
+      try {
+        const payload = JSON.parse(rawEventData);
+        const path = String(payload?.path || "/");
+        const data = payload?.data;
+
+        if (path === "/" && data === null) {
+          triggerBanSequence(session.username, "Tài khoản của bạn đã bị quản trị viên thu hồi quyền truy cập.");
+          return;
+        }
+        if (path === "/" && data && typeof data === "object" && data.banned === true) {
+          triggerBanSequence(data.username || session.username);
+          return;
+        }
+        if (path === "/banned" && data === true) {
+          triggerBanSequence(session.username);
+        }
+      } catch {}
+    };
+
+    fbMemberES.addEventListener("put", (e) => handleMemberProfileUpdate(e.data));
+    fbMemberES.addEventListener("patch", (e) => handleMemberProfileUpdate(e.data));
+    fbMemberES.onerror = () => {
+      if (fbMemberES) {
+        try { fbMemberES.close(); } catch {}
+        fbMemberES = null;
+      }
+      startMemberBanPolling();
+    };
+  } catch {
+    startMemberBanPolling();
+  }
+}
+
+function playBanAlertSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const tones = [
+      { freq: 185, start: 0, dur: 0.22, type: "sawtooth", vol: 0.08 },
+      { freq: 138, start: 0.24, dur: 0.28, type: "sawtooth", vol: 0.09 },
+      { freq: 92, start: 0.65, dur: 0.5, type: "triangle", vol: 0.13 }
+    ];
+    tones.forEach((n) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = n.type;
+      osc.frequency.setValueAtTime(n.freq, ctx.currentTime + n.start);
+      gain.gain.setValueAtTime(0.001, ctx.currentTime + n.start);
+      gain.gain.exponentialRampToValueAtTime(n.vol, ctx.currentTime + n.start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + n.start + n.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + n.start);
+      osc.stop(ctx.currentTime + n.start + n.dur + 0.02);
+    });
+  } catch {}
+}
+
+function clearBanTimers() {
+  banIntroTimers.forEach(clearTimeout);
+  banIntroTimers = [];
+  if (banCountdownTimer) {
+    clearInterval(banCountdownTimer);
+    banCountdownTimer = null;
+  }
+}
+
+function finishBanRedirect() {
+  clearBanTimers();
+  const overlay = $("banOverlay");
+  if (overlay) {
+    overlay.classList.add("fade-out");
+    setTimeout(() => {
+      overlay.classList.add("hidden");
+      overlay.classList.remove("fade-out", "ban-shake");
+      banSequenceActive = false;
+      goHome();
+      openAuthModal("login");
+      showAuthError("Tài khoản của bạn đã bị cấm! Vui lòng đăng nhập bằng tài khoản khác.");
+    }, 380);
+  } else {
+    banSequenceActive = false;
+    goHome();
+    openAuthModal("login");
+  }
+}
+
+function triggerBanSequence(bannedUsername = "", customDesc = "") {
+  if (banSequenceActive) return;
+  banSequenceActive = true;
+  clearBanTimers();
+  clearIntroTimers();
+
+  wantsPlaying = false;
+  stopCurrentPlayback(true);
+  clearLocalAuthState();
+  updateAuthUI();
+  renderUserCounts();
+  updateFbSyncBar();
+
+  ["introOverlay", "musicPromptModal", "collabOverlay", "scriptModal", "authModal"].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.add("hidden");
+  });
+
+  const overlay = $("banOverlay");
+  const introStage = $("banIntroStage");
+  const shock = $("banShockwave");
+  const stamp = $("banStamp");
+  const dialog = $("banDialog");
+  const descEl = $("banDialogDesc");
+  const countEl = $("banCountdownNum");
+  const barEl = $("banProgressFill");
+
+  if (!overlay || !introStage || !dialog) {
+    banSequenceActive = false;
+    goHome();
+    openAuthModal("login");
+    showAuthError("Bạn đã bị cấm!");
+    return;
+  }
+
+  const cleanUser = String(bannedUsername || "").trim();
+  if (descEl) {
+    descEl.innerHTML = customDesc
+      ? esc(customDesc)
+      : (cleanUser
+        ? `Tài khoản <strong>@${esc(cleanUser)}</strong> đã bị quản trị viên khóa quyền truy cập trên hệ thống PedatorE.`
+        : "Tài khoản của bạn đã bị quản trị viên khóa quyền truy cập trên hệ thống PedatorE.");
+  }
+
+  overlay.classList.remove("hidden", "fade-out", "ban-shake");
+  introStage.classList.remove("hidden", "hide-out");
+  shock.classList.remove("boom");
+  stamp.classList.remove("slam");
+  dialog.classList.add("hidden");
+  if (countEl) countEl.textContent = "15";
+  if (barEl) {
+    barEl.style.transition = "none";
+    barEl.style.width = "100%";
+  }
+  void overlay.offsetWidth;
+
+  playBanAlertSound();
+
+  banIntroTimers.push(setTimeout(() => {
+    shock.classList.add("boom");
+  }, 180));
+
+  banIntroTimers.push(setTimeout(() => {
+    stamp.classList.add("slam");
+    overlay.classList.add("ban-shake");
+  }, 720));
+
+  banIntroTimers.push(setTimeout(() => {
+    introStage.classList.add("hide-out");
+  }, 2050));
+
+  banIntroTimers.push(setTimeout(() => {
+    introStage.classList.add("hidden");
+    dialog.classList.remove("hidden");
+
+    let remain = 15;
+    if (countEl) countEl.textContent = String(remain);
+    if (barEl) {
+      barEl.style.transition = "width 1s linear";
+      requestAnimationFrame(() => {
+        barEl.style.width = `${Math.round(((remain - 1) / 15) * 100)}%`;
+      });
+    }
+
+    banCountdownTimer = setInterval(() => {
+      remain -= 1;
+      if (countEl) countEl.textContent = String(Math.max(0, remain));
+      if (barEl) {
+        barEl.style.width = `${Math.max(0, Math.round(((remain - 1) / 15) * 100))}%`;
+      }
+      if (remain <= 0) {
+        finishBanRedirect();
+      }
+    }, 1000);
+  }, 2450));
 }
 
 function translateFbAuthError(code, context = "login") {
@@ -798,10 +1031,7 @@ async function verifyCurrentMemberSession() {
         return false;
       }
       if (profile.banned) {
-        clearLocalAuthState();
-        updateAuthUI();
-        renderUserCounts();
-        toast("Tài khoản của bạn đã bị Admin đá!.");
+        triggerBanSequence(profile.username || session?.username || "");
         return false;
       }
       const norm = normalizeMemberObj(profile, fbAuth.localId);
@@ -1378,6 +1608,7 @@ async function initData() {
 
   startFirebaseRealtime();
   if (isAdmin()) startUsersRealtime();
+  else if (session && fbAuth) startMemberBanWatcher();
 
   if (needReloginNotice) {
     toast(reloginNoticeText);
@@ -1881,9 +2112,8 @@ async function handleLogin(e) {
     }
 
     if (profile.banned) {
-      clearLocalAuthState();
-      updateAuthUI();
-      showAuthError("Tài khoản đã bị cấm! Liên hệ Admin để được hỗ trợ.");
+      $("loginForm").reset();
+      triggerBanSequence(profile.username || rawUser);
       return;
     }
 
@@ -1897,6 +2127,7 @@ async function handleLogin(e) {
     };
     writeLS(STORAGE.SESSION, session);
     stopUsersRealtime();
+    startMemberBanWatcher();
     updateAuthUI();
     $("authModal").classList.add("hidden");
     $("loginForm").reset();
@@ -1996,6 +2227,7 @@ async function handleRegister(e) {
       fbRemoteUsersState = "loaded";
     }
     updateAuthUI();
+    startMemberBanWatcher();
     renderUserCounts();
     $("authModal").classList.add("hidden");
     $("registerForm").reset();
@@ -2285,6 +2517,7 @@ function downloadBlob(content, filename, type) {
 function showMusicWidget(show) {
   $("musicWidget").classList.toggle("hidden", !show);
   $("musicFab").classList.toggle("hidden", show);
+  requestAnimationFrame(updateYtBoxVisibility);
 }
 
 function switchMwTab(tab) {
@@ -2293,6 +2526,7 @@ function switchMwTab(tab) {
     $(`mwTab${cap}`).classList.toggle("active", t === tab);
     $(`mwPane${cap}`).classList.toggle("hidden", t !== tab);
   });
+  requestAnimationFrame(updateYtBoxVisibility);
 }
 
 function extractYouTubeId(input) {
@@ -2769,9 +3003,66 @@ function playTrackFromSearch(idx) {
   }
 }
 
-/* ===== PHÁT NHẠC (ƯU TIÊN AUDIO NO-ADS -> YT NOCOOKIE MIX) ===== */
+/* ===== PHÁT NHẠC (CHẠY LIÊN TỤC KỂ CẢ KHI CHUYỂN TAB KHÁC) ===== */
+function updateYtBoxVisibility() {
+  const box = $("mwYtContainer");
+  const slot = $("mwYtSlot");
+  if (!box) return;
+  box.classList.remove("hidden");
+
+  const widgetOpen = !$("musicWidget").classList.contains("hidden");
+  const fullOpen = !$("mwFull").classList.contains("hidden");
+  const playerTabOpen = !$("mwPanePlayer").classList.contains("hidden");
+  const shouldShow = videoVisible && activePlayMode === "iframe" && widgetOpen && fullOpen && playerTabOpen;
+
+  if (slot) slot.classList.toggle("hidden", !shouldShow);
+
+  if (shouldShow && slot) {
+    const r = slot.getBoundingClientRect();
+    box.classList.remove("yt-bg-hidden");
+    box.classList.add("yt-floating-visible");
+    box.style.left = `${Math.round(r.left)}px`;
+    box.style.top = `${Math.round(r.top)}px`;
+    box.style.width = `${Math.round(r.width)}px`;
+    box.style.height = `${Math.round(r.height)}px`;
+  } else {
+    box.classList.remove("yt-floating-visible");
+    box.classList.add("yt-bg-hidden");
+    box.style.left = "";
+    box.style.top = "";
+    box.style.width = "";
+    box.style.height = "";
+  }
+}
+
+function updateMediaSession(track, isPlaying = true) {
+  if (!("mediaSession" in navigator) || !track) return;
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: track.title || "PedatorE Music",
+      artist: track.author || "YouTube",
+      album: "PedatorE × YouTube",
+      artwork: [
+        { src: safeUrl(track.thumb), sizes: "480x360", type: "image/jpeg" }
+      ]
+    });
+    navigator.mediaSession.playbackState = isPlaying ? "playing" : "paused";
+    navigator.mediaSession.setActionHandler("play", () => {
+      if (!wantsPlaying) togglePlayPause();
+    });
+    navigator.mediaSession.setActionHandler("pause", () => {
+      if (wantsPlaying) togglePlayPause();
+    });
+    navigator.mediaSession.setActionHandler("previoustrack", () => playPrev());
+    navigator.mediaSession.setActionHandler("nexttrack", () => playNext());
+  } catch {}
+}
+
 async function resolveAudioStream(videoId) {
-  // Chỉ thử nhanh tối đa 2 máy chủ khỏe mạnh để tránh đốt giới hạn search
+  const cached = audioStreamCache.get(videoId);
+  if (cached && Date.now() - cached.ts < 20 * 60 * 1000) {
+    return cached;
+  }
   const result = await racePool(settings.pipedInstances.slice(0, 4), async (base) => {
     const data = await fetchJsonTimeout(`${base}/streams/${videoId}`, 3800);
     const audios = (data.audioStreams || []).filter((a) => a.url);
@@ -2779,25 +3070,93 @@ async function resolveAudioStream(videoId) {
     audios.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
     return {
       audioUrl: audios[0].url,
-      related: Array.isArray(data.relatedStreams) ? data.relatedStreams : []
+      related: Array.isArray(data.relatedStreams) ? data.relatedStreams : [],
+      ts: Date.now()
     };
   }, 2);
+  if (result && result.audioUrl) {
+    audioStreamCache.set(videoId, result);
+  }
   return result;
 }
 
-function stopCurrentPlayback() {
+function preloadNextTrackAudio() {
+  if (!queue.length || queue.length < 2 || repeatOn) return;
+  const nextIdx = (queueIndex + 1) % queue.length;
+  const nextTrack = queue[nextIdx];
+  if (!nextTrack || !nextTrack.id) return;
+  const cached = audioStreamCache.get(nextTrack.id);
+  if (cached && Date.now() - cached.ts < 20 * 60 * 1000) return;
+  resolveAudioStream(nextTrack.id).catch(() => {});
+}
+
+function stopCurrentPlayback(destroyIframe = false) {
   const audio = $("mwAudio");
   audio.pause();
-  audio.removeAttribute("src");
-  if (ytProgressTimer) { clearInterval(ytProgressTimer); ytProgressTimer = null; }
-  $("mwYtContainer").innerHTML = "";
-  ytPlayer = null;
+  if (destroyIframe) {
+    audio.removeAttribute("src");
+    audio.load();
+  }
+  if (ytProgressTimer) {
+    clearInterval(ytProgressTimer);
+    ytProgressTimer = null;
+  }
+  if (ytPlayer) {
+    try {
+      if (destroyIframe && ytPlayer.destroy) {
+        ytPlayer.destroy();
+        ytPlayer = null;
+        ytPlayerReady = false;
+        $("mwYtContainer").innerHTML = "";
+      } else if (ytPlayerReady && ytPlayer.stopVideo) {
+        ytPlayer.stopVideo();
+      }
+    } catch {}
+  }
+  if (destroyIframe) {
+    activePlayMode = "none";
+    $("mwPlayBtn").textContent = "▶";
+    $("mwMiniPlayBtn").textContent = "▶";
+    if ("mediaSession" in navigator) {
+      try { navigator.mediaSession.playbackState = "none"; } catch {}
+    }
+  }
+  updateYtBoxVisibility();
+}
+
+function startYtProgressWatchdog() {
+  if (ytProgressTimer) clearInterval(ytProgressTimer);
+  ytProgressTimer = setInterval(() => {
+    if (activePlayMode !== "iframe" || !ytPlayer || !ytPlayerReady) return;
+    try {
+      const cur = ytPlayer.getCurrentTime ? (ytPlayer.getCurrentTime() || 0) : 0;
+      const dur = ytPlayer.getDuration ? (ytPlayer.getDuration() || 0) : 0;
+      const state = ytPlayer.getPlayerState ? ytPlayer.getPlayerState() : -1;
+
+      $("mwTimeCur").textContent = fmtTime(cur);
+      $("mwTimeDur").textContent = fmtTime(dur);
+      if (dur > 0) $("mwProgress").value = Math.round((cur / dur) * 100);
+
+      if (wantsPlaying && dur > 5 && cur >= dur - 0.5 && endedHandledForSeq !== playSeq) {
+        endedHandledForSeq = playSeq;
+        playNext();
+        return;
+      }
+      if (wantsPlaying && state === 0 && endedHandledForSeq !== playSeq) {
+        endedHandledForSeq = playSeq;
+        playNext();
+      }
+    } catch {}
+  }, 800);
 }
 
 async function loadAndPlayTrack(track) {
   if (!track) return;
   const myPlaySeq = ++playSeq;
-  stopCurrentPlayback();
+  wantsPlaying = true;
+  endedHandledForSeq = -1;
+
+  stopCurrentPlayback(false);
 
   $("mwNowTitle").textContent = track.title;
   $("mwMiniTitle").textContent = track.title;
@@ -2807,29 +3166,49 @@ async function loadAndPlayTrack(track) {
   $("mwTimeCur").textContent = "0:00";
   $("mwTimeDur").textContent = track.duration ? fmtTime(track.duration) : "0:00";
   renderQueue();
+  updateMediaSession(track, true);
 
-  // Nếu sắp hết playlist và đang bật Tự nối playlist -> tự kéo thêm bài mới
   if ($("mwAutoFillBtn").checked && queue.length >= 2 && queueIndex >= queue.length - 2 && !mixLoading) {
     buildYouTubeMixPlaylist(queue[queue.length - 1], true);
   }
 
-  // Ưu tiên 1: Audio trực tiếp từ Piped (không quảng cáo video)
-  const resolved = await resolveAudioStream(track.id);
-  if (myPlaySeq !== playSeq) return;
+  const cachedAudio = audioStreamCache.get(track.id);
+  const preferDirectIframe = document.hidden && ytPlayer && ytPlayerReady && !cachedAudio;
+
+  let resolved = null;
+  if (!preferDirectIframe) {
+    resolved = await resolveAudioStream(track.id);
+    if (myPlaySeq !== playSeq) return;
+  }
 
   if (resolved && resolved.audioUrl) {
     activePlayMode = "audio";
     $("mwModeBadge").textContent = "Audio • No-Ads";
-    $("mwYtContainer").classList.add("hidden");
+    updateYtBoxVisibility();
+
     const audio = $("mwAudio");
     audio.src = resolved.audioUrl;
     audio.volume = Number($("mwVolume").value) || 0.8;
-    audio.play().catch(() => {});
-    $("mwNowMeta").textContent = `${track.author || "YouTube"} • Audio không quảng cáo`;
-    $("mwPlayBtn").textContent = "⏸";
-    $("mwMiniPlayBtn").textContent = "⏸";
+    try {
+      await audio.play();
+      if (myPlaySeq !== playSeq) return;
+      $("mwNowMeta").textContent = `${track.author || "YouTube"} • Audio không quảng cáo`;
+      $("mwPlayBtn").textContent = "⏸";
+      $("mwMiniPlayBtn").textContent = "⏸";
+      updateMediaSession(track, true);
+      setTimeout(preloadNextTrackAudio, 1500);
+    } catch {
+      if (myPlaySeq !== playSeq) return;
+      activePlayMode = "iframe";
+      $("mwModeBadge").textContent = "YT NoCookie";
+      $("mwNowMeta").textContent = `${track.author || "YouTube"} • YouTube Mix`;
+      updateYtBoxVisibility();
+      loadYouTubeIframePlayer(track.id);
+      $("mwPlayBtn").textContent = "⏸";
+      $("mwMiniPlayBtn").textContent = "⏸";
+      return;
+    }
 
-    // Nếu Mix vẫn chưa có bài, tận dụng luôn relatedStreams trả về từ cùng 1 request!
     if ($("mwAutoFillBtn").checked && queue.length <= 1 && resolved.related.length) {
       const mapped = resolved.related.map((rel) => {
         const rid = extractYouTubeId(rel.url);
@@ -2846,22 +3225,22 @@ async function loadAndPlayTrack(track) {
         queue = queue.concat(diverse);
         writeLS(STORAGE.QUEUE, queue);
         renderQueue();
+        setTimeout(preloadNextTrackAudio, 1000);
       }
     }
     return;
   }
 
-  // Ưu tiên 2: YouTube NoCookie Iframe (hỗ trợ tự đọc Mix RD{videoId} chính chủ YouTube!)
   activePlayMode = "iframe";
   $("mwModeBadge").textContent = "YT NoCookie";
   $("mwNowMeta").textContent = `${track.author || "YouTube"} • YouTube Mix`;
-  $("mwYtContainer").classList.toggle("hidden", !videoVisible);
+  updateYtBoxVisibility();
   loadYouTubeIframePlayer(track.id);
   $("mwPlayBtn").textContent = "⏸";
   $("mwMiniPlayBtn").textContent = "⏸";
+  setTimeout(preloadNextTrackAudio, 2500);
 }
 
-// Đồng bộ danh sách Mix chính chủ từ YT.Player (phòng khi mọi API Piped/Invidious đều nghẽn)
 async function syncNativeYouTubeMix(player, seedId) {
   if (!$("mwAutoFillBtn").checked || queue.length > 2) return;
   try {
@@ -2882,44 +3261,79 @@ async function syncNativeYouTubeMix(player, seedId) {
 
 function loadYouTubeIframePlayer(videoId) {
   const wrap = $("mwYtContainer");
-  wrap.innerHTML = `<div id="ytInnerPlayer"></div>`;
+  updateYtBoxVisibility();
+
+  if (ytPlayer && ytPlayerReady && typeof ytPlayer.loadVideoById === "function") {
+    try {
+      ytPlayer.setVolume(Math.round((Number($("mwVolume").value) || 0.8) * 100));
+      ytPlayer.loadVideoById({ videoId });
+      ytPlayer.playVideo();
+      startYtProgressWatchdog();
+      setTimeout(() => {
+        if (activePlayMode === "iframe" && wantsPlaying && ytPlayer && ytPlayer.getPlayerState) {
+          const st = ytPlayer.getPlayerState();
+          if (st === 5 || st === -1 || st === 2) ytPlayer.playVideo();
+        }
+      }, 400);
+      return;
+    } catch {
+      ytPlayer = null;
+      ytPlayerReady = false;
+    }
+  }
+
+  ytPendingVideoId = videoId;
   const useNativeMix = $("mwAutoFillBtn").checked && queue.length <= 1;
 
   const init = () => {
+    const vid = ytPendingVideoId || videoId;
+    wrap.innerHTML = `<div id="ytInnerPlayer"></div>`;
     const playerVars = { autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1 };
     if (useNativeMix) {
       playerVars.listType = "playlist";
-      playerVars.list = `RD${videoId}`;
+      playerVars.list = `RD${vid}`;
     }
+    ytPlayerReady = false;
     ytPlayer = new YT.Player("ytInnerPlayer", {
       host: "https://www.youtube-nocookie.com",
-      videoId,
+      videoId: vid,
       playerVars,
       events: {
         onReady: (e) => {
+          ytPlayerReady = true;
           e.target.setVolume(Math.round((Number($("mwVolume").value) || 0.8) * 100));
-          e.target.playVideo();
-          if (useNativeMix) setTimeout(() => syncNativeYouTubeMix(e.target, videoId), 1500);
-          ytProgressTimer = setInterval(() => {
-            if (ytPlayer && ytPlayer.getCurrentTime && ytPlayer.getDuration) {
-              const cur = ytPlayer.getCurrentTime() || 0;
-              const dur = ytPlayer.getDuration() || 0;
-              $("mwTimeCur").textContent = fmtTime(cur);
-              $("mwTimeDur").textContent = fmtTime(dur);
-              if (dur > 0) $("mwProgress").value = Math.round((cur / dur) * 100);
-            }
-          }, 800);
+          if (ytPendingVideoId && ytPendingVideoId !== vid) {
+            e.target.loadVideoById({ videoId: ytPendingVideoId });
+          }
+          if (wantsPlaying && activePlayMode === "iframe") {
+            e.target.playVideo();
+          }
+          if (useNativeMix) setTimeout(() => syncNativeYouTubeMix(e.target, vid), 1500);
+          startYtProgressWatchdog();
         },
         onStateChange: (e) => {
-          if (e.data === YT.PlayerState.ENDED) playNext();
-          if (e.data === YT.PlayerState.PLAYING) {
+          if (activePlayMode !== "iframe") return;
+          if (e.data === YT.PlayerState.ENDED) {
+            if (endedHandledForSeq !== playSeq) {
+              endedHandledForSeq = playSeq;
+              playNext();
+            }
+          } else if (e.data === YT.PlayerState.PLAYING) {
             $("mwPlayBtn").textContent = "⏸";
             $("mwMiniPlayBtn").textContent = "⏸";
-            if (useNativeMix && queue.length <= 1) syncNativeYouTubeMix(e.target, videoId);
-          }
-          if (e.data === YT.PlayerState.PAUSED) {
+            updateMediaSession(queue[queueIndex], true);
+            if (useNativeMix && queue.length <= 1) syncNativeYouTubeMix(e.target, ytPendingVideoId || vid);
+          } else if (e.data === YT.PlayerState.PAUSED) {
             $("mwPlayBtn").textContent = "▶";
             $("mwMiniPlayBtn").textContent = "▶";
+            updateMediaSession(queue[queueIndex], false);
+          } else if (e.data === YT.PlayerState.CUED && wantsPlaying) {
+            e.target.playVideo();
+          }
+        },
+        onError: () => {
+          if (activePlayMode === "iframe" && wantsPlaying && queue.length > 1) {
+            playNext();
           }
         }
       }
@@ -2930,15 +3344,18 @@ function loadYouTubeIframePlayer(videoId) {
     init();
     return;
   }
-  if (!document.getElementById("ytIframeApiScript")) {
+
+  window.onYouTubeIframeAPIReady = () => {
+    ytApiLoading = false;
+    if (activePlayMode === "iframe" && ytPendingVideoId) init();
+  };
+
+  if (!document.getElementById("ytIframeApiScript") && !ytApiLoading) {
+    ytApiLoading = true;
     const tag = document.createElement("script");
     tag.id = "ytIframeApiScript";
     tag.src = "https://www.youtube.com/iframe_api";
-    window.onYouTubeIframeAPIReady = () => init();
     document.head.appendChild(tag);
-  } else {
-    const mixParam = useNativeMix ? `&listType=playlist&list=RD${esc(videoId)}` : "";
-    wrap.innerHTML = `<iframe src="https://www.youtube-nocookie.com/embed/${esc(videoId)}?autoplay=1&rel=0&modestbranding=1${mixParam}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
   }
 }
 
@@ -2946,12 +3363,28 @@ function togglePlayPause() {
   if (activePlayMode === "audio") {
     const a = $("mwAudio");
     if (!a.src && queue.length) return loadAndPlayTrack(queue[queueIndex >= 0 ? queueIndex : 0]);
-    if (a.paused) { a.play(); $("mwPlayBtn").textContent = "⏸"; $("mwMiniPlayBtn").textContent = "⏸"; }
-    else { a.pause(); $("mwPlayBtn").textContent = "▶"; $("mwMiniPlayBtn").textContent = "▶"; }
-  } else if (activePlayMode === "iframe" && ytPlayer && ytPlayer.getPlayerState) {
+    if (a.paused) {
+      wantsPlaying = true;
+      a.play().catch(() => {});
+      $("mwPlayBtn").textContent = "⏸";
+      $("mwMiniPlayBtn").textContent = "⏸";
+      updateMediaSession(queue[queueIndex], true);
+    } else {
+      wantsPlaying = false;
+      a.pause();
+      $("mwPlayBtn").textContent = "▶";
+      $("mwMiniPlayBtn").textContent = "▶";
+      updateMediaSession(queue[queueIndex], false);
+    }
+  } else if (activePlayMode === "iframe" && ytPlayer && ytPlayerReady && ytPlayer.getPlayerState) {
     const st = ytPlayer.getPlayerState();
-    if (st === 1) ytPlayer.pauseVideo();
-    else ytPlayer.playVideo();
+    if (st === 1) {
+      wantsPlaying = false;
+      ytPlayer.pauseVideo();
+    } else {
+      wantsPlaying = true;
+      ytPlayer.playVideo();
+    }
   } else if (queue.length) {
     queueIndex = queueIndex >= 0 ? queueIndex : 0;
     loadAndPlayTrack(queue[queueIndex]);
@@ -3042,6 +3475,9 @@ function renderQueue() {
 
 /* ===== WIRE EVENTS ===== */
 function bindEvents() {
+  const banExitBtn = $("banExitBtn");
+  if (banExitBtn) banExitBtn.addEventListener("click", finishBanRedirect);
+
   $("introSkipBtn").addEventListener("click", finishIntro);
   $("musicYesBtn").addEventListener("click", handleMusicYes);
   $("musicNoBtn").addEventListener("click", handleMusicNo);
@@ -3071,6 +3507,7 @@ function bindEvents() {
       $("scriptSearchInput").focus();
     }
     if (e.key === "Escape") {
+      if (banSequenceActive) return;
       $("scriptModal").classList.add("hidden");
       $("authModal").classList.add("hidden");
     }
@@ -3332,16 +3769,21 @@ function bindEvents() {
   $("mwMinimizeBtn").addEventListener("click", () => {
     $("mwFull").classList.add("hidden");
     $("mwMiniBar").classList.remove("hidden");
+    requestAnimationFrame(updateYtBoxVisibility);
   });
   $("mwMiniExpandBtn").addEventListener("click", () => {
     $("mwMiniBar").classList.add("hidden");
     $("mwFull").classList.remove("hidden");
+    requestAnimationFrame(updateYtBoxVisibility);
   });
   $("mwVideoToggleBtn").addEventListener("click", () => {
     videoVisible = !videoVisible;
-    $("mwYtContainer").classList.toggle("hidden", !(videoVisible && activePlayMode === "iframe"));
+    updateYtBoxVisibility();
     toast(videoVisible ? "Đã bật khung video thu nhỏ" : "Đã chuyển sang chế độ gọn (ẩn video)");
   });
+  window.addEventListener("resize", () => updateYtBoxVisibility());
+  const mwPanePlayer = $("mwPanePlayer");
+  if (mwPanePlayer) mwPanePlayer.addEventListener("scroll", () => updateYtBoxVisibility());
 
   $("mwTabPlayer").addEventListener("click", () => switchMwTab("player"));
   $("mwTabSearch").addEventListener("click", () => switchMwTab("search"));
@@ -3390,6 +3832,26 @@ function bindEvents() {
     if (a.duration) $("mwProgress").value = Math.round((a.currentTime / a.duration) * 100);
   });
   $("mwAudio").addEventListener("ended", playNext);
+  $("mwAudio").addEventListener("error", () => {
+    if (activePlayMode === "audio" && wantsPlaying && queue[queueIndex]) {
+      activePlayMode = "iframe";
+      $("mwModeBadge").textContent = "YT NoCookie";
+      $("mwNowMeta").textContent = `${queue[queueIndex].author || "YouTube"} • YouTube Mix`;
+      updateYtBoxVisibility();
+      loadYouTubeIframePlayer(queue[queueIndex].id);
+    }
+  });
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && wantsPlaying) {
+      if (activePlayMode === "audio" && $("mwAudio").src && $("mwAudio").paused) {
+        $("mwAudio").play().catch(() => {});
+      } else if (activePlayMode === "iframe" && ytPlayer && ytPlayerReady && ytPlayer.getPlayerState) {
+        const st = ytPlayer.getPlayerState();
+        if (st === 5 || st === -1) ytPlayer.playVideo();
+      }
+    }
+  });
 }
 
 /* ===== START ===== */

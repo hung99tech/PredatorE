@@ -476,8 +476,8 @@
           </div>
         </div>
 
-        <audio id="mwAudio" preload="none"></audio>
-        <div id="mwYtContainer" class="mw-yt-box hidden"></div>
+        <audio id="mwAudio" preload="auto"></audio>
+        <div id="mwYtSlot" class="mw-yt-slot hidden"></div>
 
         <div class="mw-progress-wrap">
           <span id="mwTimeCur">0:00</span>
@@ -521,6 +521,56 @@
       </div>
     </div>
   </aside>
+
+  <!-- Khung YouTube độc lập khỏi musicWidget để không bị display:none khi thu gọn/chuyển tab -->
+  <div id="mwYtContainer" class="mw-yt-box yt-bg-hidden"></div>
+
+  <!-- ========== INTRO HIỆU ỨNG BỊ BAN & HỘP THOẠI CẤM ========== -->
+  <div id="banOverlay" class="ban-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="banDialogTitle">
+    <div class="ban-scanlines" aria-hidden="true"></div>
+    <div class="ban-radar" aria-hidden="true"></div>
+
+    <!-- Giai đoạn 1: Intro hiệu ứng bị ban -->
+    <div id="banIntroStage" class="ban-intro-stage">
+      <div class="ban-shockwave" id="banShockwave"></div>
+      <div class="ban-emblem" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+          <circle cx="32" cy="32" r="26" stroke="currentColor" stroke-width="4.5" />
+          <path d="M15 15L49 49" stroke="currentColor" stroke-width="5" stroke-linecap="round" />
+        </svg>
+      </div>
+      <div class="ban-glitch-text" data-text="ACCESS REVOKED">ACCESS REVOKED</div>
+      <div class="ban-stamp" id="banStamp">BANNED</div>
+      <div class="ban-intro-sub">PHÁT HIỆN LỆNH KHÓA TÀI KHOẢN TỪ QUẢN TRỊ VIÊN</div>
+    </div>
+
+    <!-- Giai đoạn 2: Hộp thoại Bạn đã bị cấm! -->
+    <div id="banDialog" class="ban-dialog hidden">
+      <div class="ban-dialog-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <line x1="4.93" y1="4.93" x2="19.07" y2="19.07"></line>
+        </svg>
+      </div>
+      <h2 id="banDialogTitle">Bạn đã bị cấm!</h2>
+      <p id="banDialogDesc" class="ban-dialog-desc">
+        Tài khoản của bạn đã bị quản trị viên khóa quyền truy cập trên hệ thống PedatorE.
+      </p>
+
+      <div class="ban-countdown-box">
+        <div class="ban-countdown-label">
+          Tự động chuyển về trang đăng nhập sau <strong id="banCountdownNum">15</strong> giây
+        </div>
+        <div class="ban-progress-track">
+          <div id="banProgressFill" class="ban-progress-fill"></div>
+        </div>
+      </div>
+
+      <button id="banExitBtn" class="btn ban-exit-btn full" type="button">
+        Thoát ngay
+      </button>
+    </div>
+  </div>
 
   <!-- Toast notifications -->
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
