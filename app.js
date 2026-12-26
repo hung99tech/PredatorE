@@ -9,6 +9,9 @@ const FIREBASE_CONFIG = {
   memberEmailDomain: "members.predatore.app"
 };
 
+const APP_VERSION = "2.1.0";
+const PAGE_LOADED_AT = Date.now();
+
 const STORAGE = {
   SCRIPTS: "pedatore_scripts_v1",
   SESSION: "pedatore_session_v1",
@@ -16,7 +19,13 @@ const STORAGE = {
   FAVS: "pedatore_favs_v1",
   COMMENTS: "pedatore_comments_v1",
   SETTINGS: "pedatore_settings_v1",
-  QUEUE: "pedatore_queue_v1"
+  QUEUE: "pedatore_queue_v1",
+  DEVICE_ID: "pedatore_device_id_v1",
+  RELOAD_TOKEN: "pedatore_reload_token_v1",
+  LAST_KICK_ID: "pedatore_last_kick_id_v1",
+  WELCOME_SEEN: "pedatore_welcome_seen_v1",
+  ADMIN_CHAT_READ: "pedatore_admin_chat_read_v1",
+  CLIENT_CHAT_SEEN: "pedatore_client_chat_seen_v1"
 };
 
 const DEFAULT_PIPED = [
@@ -174,6 +183,52 @@ let fbMemberPollTimer = null;
 let banSequenceActive = false;
 let banCountdownTimer = null;
 let banIntroTimers = [];
+
+// Live Presence, Device Kick, 1-on-1 Chat, Force Ctrl+F5 & Admin Welcome Notice state
+let myDeviceId = "";
+let presenceJoinedAt = Date.now();
+let presencePingTimer = null;
+let presenceMap = {};
+let presenceES = null;
+let presencePollTimer = null;
+let presenceUiTickTimer = null;
+let presenceRemoteState = "idle"; // idle | loaded | denied | error
+
+let adminCommandsMap = {};
+let adminCommandsES = null;
+let adminCommandsPollTimer = null;
+
+let adminChatsMap = {};
+let adminChatsES = null;
+let adminChatsPollTimer = null;
+let adminChatReadMap = {};
+let adminChatsInitialized = false;
+let activeAdminChatDeviceId = null;
+let pendingKickDeviceId = null;
+
+let clientCommandsES = null;
+let clientCommandsPollTimer = null;
+let clientChatES = null;
+let clientChatPollTimer = null;
+let clientChatMessages = [];
+let clientChatOpen = false;
+let clientChatLastSeenMs = 0;
+let clientChatInitialized = false;
+
+let kickOverlayActive = false;
+let kickCountdownTimer = null;
+let activeKickObj = null;
+
+let forceReloadTriggered = false;
+let forceReloadCountdownTimer = null;
+
+let systemES = null;
+let systemWelcomeNotice = null;
+let systemAnnouncement = null;
+let systemForceReload = null;
+let welcomeNoticeCallback = null;
+let lastLiveNoticeShownAt = 0;
+let introReplayMode = false;
 
 // Music player & Mix state
 let lastSearchResults = [];
@@ -471,6 +526,7 @@ function clearLocalAuthState() {
   writeLS(STORAGE.SESSION, null);
   stopUsersRealtime();
   stopMemberBanWatcher();
+  stopAdminLiveFeatures();
   fbUsersMap = {};
   users = [];
   fbRemoteUsersState = "idle";
@@ -1242,6 +1298,7 @@ function startFallbackPolling() {
     if (document.hidden) return;
     fetchRemoteScripts(false);
     fetchRemoteComments();
+    fetchSystemConfig(false);
   }, 15000);
 }
 
@@ -1403,11 +1460,21 @@ function startFirebaseRealtime() {
   }
 
   document.addEventListener("visibilitychange", () => {
+    sendPresencePing(true);
     if (!document.hidden) {
       fetchRemoteScripts(false);
       fetchRemoteComments();
-      if (isAdmin()) fetchRemoteUsers(false);
-      else if (session && fbAuth) verifyCurrentMemberSession();
+      fetchSystemConfig(false);
+      fetchClientCommandsOnce();
+      fetchClientChatOnce();
+      if (isAdmin()) {
+        fetchRemoteUsers(false);
+        fetchRemotePresence(false);
+        fetchAdminCommands();
+        fetchAdminChats();
+      } else if (session && fbAuth) {
+        verifyCurrentMemberSession();
+      }
     }
   });
 }
@@ -1421,7 +1488,7 @@ function injectFbSyncBar() {
   bar.innerHTML = `
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span id="fbSyncDot" style="width:9px;height:9px;border-radius:50%;background:#6c757d;display:inline-block"></span>
-      <span id="fbSyncText">Đang kiểm tra kết nối Databasse...</span>
+      <span id="fbSyncText">Đang kiểm tra kết nối Database...</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <button id="fbPullBtn" class="btn btn-xs btn-ghost" type="button">↻ Tải lại Database</button>
@@ -1476,7 +1543,7 @@ function updateFbSyncBar() {
 
   if (fbRemoteUsersState === "denied") {
     dot.style.background = "#feca57";
-    txt.textContent = `Firebase (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart}`;
+    txt.textContent = `Database (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart}`;
   } else if (fbRemoteScriptsState === "loaded") {
     dot.style.background = "#2ed573";
     txt.textContent = `Database đã kết nối (${FIREBASE_CONFIG.adminEmail}) • ${scripts.length} script${userPart} đồng bộ trực tiếp mọi thiết bị.`;
@@ -1485,7 +1552,7 @@ function updateFbSyncBar() {
     txt.textContent = "Database hiện chưa có dữ liệu script — bấm “Đồng bộ tất cả lên Database” hoặc đăng script mới.";
   } else if (fbRemoteScriptsState === "error") {
     dot.style.background = "#ff6b6b";
-    txt.textContent = "Chưa kết nối được Firebase Realtime Database — đang hiển thị bản lưu tạm.";
+    txt.textContent = "Chưa kết nối được Realtime Database — đang hiển thị bản lưu tạm.";
   } else {
     dot.style.background = "#74b9ff";
     txt.textContent = "Đang kết nối Realtime Database...";
@@ -1593,6 +1660,21 @@ async function initData() {
     comments = readLS(STORAGE.COMMENTS, {});
   }
 
+  // Khởi tạo mã thiết bị & làm sạch tham số _v sau khi Ctrl+F5
+  cleanCacheBusterUrl();
+  myDeviceId = getOrCreateDeviceId();
+  adminChatReadMap = readLS(STORAGE.ADMIN_CHAT_READ, {}) || {};
+  clientChatLastSeenMs = Number(readLS(STORAGE.CLIENT_CHAT_SEEN, 0)) || 0;
+
+  // Tải cấu hình hệ thống (thông báo mới vào trang, banner Database, lệnh buộc Ctrl+F5)
+  await fetchSystemConfig(false);
+
+  // Kiểm tra lệnh riêng cho thiết bị (kick / F5) & tin nhắn Admin trước khi vào trang
+  await Promise.allSettled([
+    fetchClientCommandsOnce(),
+    fetchClientChatOnce()
+  ]);
+
   // Tải danh sách thành viên (Admin luôn đọc được qua token; khách chỉ đọc số lượng nếu Rules cho phép)
   await fetchRemoteUsers(false);
 
@@ -1607,8 +1689,17 @@ async function initData() {
   $("mwAutoFillBtn").checked = Boolean(settings.autoFill);
 
   startFirebaseRealtime();
-  if (isAdmin()) startUsersRealtime();
-  else if (session && fbAuth) startMemberBanWatcher();
+  startSystemRealtime();
+  startPresenceHeartbeat();
+  startClientCommandsWatcher();
+  startClientChatWatcher();
+
+  if (isAdmin()) {
+    startUsersRealtime();
+    startAdminLiveFeatures();
+  } else if (session && fbAuth) {
+    startMemberBanWatcher();
+  }
 
   if (needReloginNotice) {
     toast(reloginNoticeText);
@@ -1620,8 +1711,13 @@ function applyBranding() {
   document.querySelectorAll(".brand-img").forEach((img) => { img.src = logo; });
   $("heroSubtitle").textContent = settings.subtitle || DEFAULT_SETTINGS.subtitle;
 
-  if (settings.announcement && settings.announcement.trim()) {
-    $("announcementText").textContent = settings.announcement.trim();
+  const remoteBanner = (systemAnnouncement && typeof systemAnnouncement.text === "string")
+    ? systemAnnouncement.text.trim()
+    : "";
+  const activeBanner = remoteBanner || (settings.announcement ? settings.announcement.trim() : "");
+
+  if (activeBanner) {
+    $("announcementText").textContent = activeBanner;
     $("announcementBar").classList.remove("hidden");
   } else {
     $("announcementBar").classList.add("hidden");
@@ -1637,9 +1733,14 @@ function clearIntroTimers() {
 
 function startIntroSequence(force = false) {
   clearIntroTimers();
+  introReplayMode = Boolean(force);
+  if (kickOverlayActive || banSequenceActive || forceReloadTriggered) {
+    $("introOverlay").classList.add("hidden");
+    return;
+  }
   if (!settings.introEnabled && !force) {
     $("introOverlay").classList.add("hidden");
-    openMusicPrompt();
+    afterIntroStartup();
     return;
   }
 
@@ -1679,8 +1780,19 @@ function finishIntro() {
   overlay.classList.add("fade-out");
   setTimeout(() => {
     overlay.classList.add("hidden");
-    openMusicPrompt();
+    afterIntroStartup();
   }, 420);
+}
+
+function afterIntroStartup() {
+  if (kickOverlayActive || banSequenceActive || forceReloadTriggered) return;
+  if (!introReplayMode && shouldShowWelcomeNotice(systemWelcomeNotice)) {
+    openWelcomeNoticeModal(systemWelcomeNotice, () => {
+      openMusicPrompt();
+    }, false);
+  } else {
+    openMusicPrompt();
+  }
 }
 
 function openMusicPrompt() {
@@ -1750,6 +1862,7 @@ function goHome() {
   $("navAdminBtn").classList.remove("active");
   renderCategories();
   renderScripts();
+  sendPresencePing(true);
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -1761,6 +1874,7 @@ function goFavs() {
   $("navFavBtn").classList.add("active");
   $("navAdminBtn").classList.remove("active");
   renderScripts();
+  sendPresencePing(true);
 }
 
 function goAdmin() {
@@ -1778,6 +1892,8 @@ function goAdmin() {
   refreshAdminData();
   fetchRemoteUsers(false);
   startUsersRealtime();
+  startAdminLiveFeatures();
+  sendPresencePing(true);
 }
 
 /* ===== SCRIPTS RENDER & SEARCH ===== */
@@ -1935,6 +2051,7 @@ function openScriptModal(id) {
 
   renderComments(id);
   $("scriptModal").classList.remove("hidden");
+  sendPresencePing(true);
 }
 
 async function copyTextSafe(text) {
@@ -2064,9 +2181,11 @@ async function handleLogin(e) {
       $("loginForm").reset();
       toast(`Đăng nhập Admin Database thành công (@${session.username})!`);
 
-      // Tải danh sách thành viên & bật đồng bộ thời gian thực cho Admin
+      // Tải danh sách thành viên, thiết bị online & chat thời gian thực cho Admin
       fetchRemoteUsers(false);
       startUsersRealtime();
+      startAdminLiveFeatures();
+      sendPresencePing(true);
 
       // Kiểm tra trạng thái Firebase sau khi đăng nhập (tránh mất dữ liệu cũ đã lưu trên máy)
       if (fbRemoteScriptsState !== "loaded") {
@@ -2127,8 +2246,10 @@ async function handleLogin(e) {
     };
     writeLS(STORAGE.SESSION, session);
     stopUsersRealtime();
+    stopAdminLiveFeatures();
     startMemberBanWatcher();
     updateAuthUI();
+    sendPresencePing(true);
     $("authModal").classList.add("hidden");
     $("loginForm").reset();
     toast(`Xin chào @${session.username}!`);
@@ -2229,6 +2350,7 @@ async function handleRegister(e) {
     updateAuthUI();
     startMemberBanWatcher();
     renderUserCounts();
+    sendPresencePing(true);
     $("authModal").classList.add("hidden");
     $("registerForm").reset();
     toast(`Đăng ký thành công! Chào @${username}`);
@@ -2249,12 +2371,23 @@ async function handleRegister(e) {
 /* ===== ADMIN PANEL ===== */
 function switchAdminTab(name) {
   document.querySelectorAll(".admin-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
-  ["overview", "upload", "scripts", "users", "settings"].forEach((t) => {
+  ["overview", "upload", "scripts", "users", "online", "broadcast", "settings"].forEach((t) => {
     const cap = t.charAt(0).toUpperCase() + t.slice(1);
-    $(`adminTab${cap}`).classList.toggle("hidden", t !== name);
+    const pane = $(`adminTab${cap}`);
+    if (pane) pane.classList.toggle("hidden", t !== name);
   });
   refreshAdminData();
   if (name === "users" && isAdmin()) fetchRemoteUsers(false);
+  if (name === "online" && isAdmin()) {
+    fetchRemotePresence(false);
+    fetchAdminCommands();
+    fetchAdminChats();
+    renderAdminOnlineTable();
+  }
+  if (name === "broadcast" && isAdmin()) {
+    fetchSystemConfig(false).then(() => populateBroadcastTab());
+    populateBroadcastTab();
+  }
 }
 
 function refreshAdminData() {
@@ -2262,9 +2395,13 @@ function refreshAdminData() {
   $("ovCopies").textContent = scripts.reduce((a, b) => a + (Number(b.copies) || 0), 0);
   $("ovViews").textContent = scripts.reduce((a, b) => a + (Number(b.views) || 0), 0);
   $("ovUsers").textContent = getDisplayUserCount();
+  const ovOnline = $("ovOnline");
+  if (ovOnline) ovOnline.textContent = String(getOnlineSummary().totalOnline);
 
   renderAdminScriptTable();
   renderAdminUserTable();
+  renderAdminOnlineTable();
+  populateBroadcastTab();
   updateFbSyncBar();
 
   $("setYtKey").value = settings.ytApiKey || "";
@@ -3496,6 +3633,7 @@ function bindEvents() {
     renderUserCounts();
     updateFbSyncBar();
     if (currentView === "admin") goHome();
+    sendPresencePing(true);
     toast("Đã đăng xuất.");
   });
 
@@ -3507,14 +3645,17 @@ function bindEvents() {
       $("scriptSearchInput").focus();
     }
     if (e.key === "Escape") {
-      if (banSequenceActive) return;
+      if (banSequenceActive || kickOverlayActive || forceReloadTriggered) return;
       $("scriptModal").classList.add("hidden");
       $("authModal").classList.add("hidden");
+      $("adminKickModal").classList.add("hidden");
+      closeAdminChatModal();
+      if (!$("welcomeNoticeModal").classList.contains("hidden")) closeWelcomeNoticeModal();
     }
   });
 
-  $("smCloseBtn").addEventListener("click", () => $("scriptModal").classList.add("hidden"));
-  $("scriptModal").addEventListener("click", (e) => { if (e.target === $("scriptModal")) $("scriptModal").classList.add("hidden"); });
+  $("smCloseBtn").addEventListener("click", () => { $("scriptModal").classList.add("hidden"); sendPresencePing(true); });
+  $("scriptModal").addEventListener("click", (e) => { if (e.target === $("scriptModal")) { $("scriptModal").classList.add("hidden"); sendPresencePing(true); } });
   $("smLikeBtn").addEventListener("click", () => { if (activeScriptId) toggleFav(activeScriptId); });
   $("smCopyBtn").addEventListener("click", async () => {
     const s = scripts.find((x) => x.id === activeScriptId);
@@ -3852,6 +3993,1605 @@ function bindEvents() {
       }
     }
   });
+
+  bindNewFeatureEvents();
+}
+
+
+/* =====================================================================
+   TÍNH NĂNG MỚI: ONLINE PRESENCE, KICK, LIVE CHAT, CTRL+F5 & THÔNG BÁO
+   ===================================================================== */
+
+function cleanCacheBusterUrl() {
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has("_v")) {
+      url.searchParams.delete("_v");
+      window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+    }
+  } catch {}
+}
+
+function getOrCreateDeviceId() {
+  let id = "";
+  try {
+    id = String(localStorage.getItem(STORAGE.DEVICE_ID) || "").trim();
+  } catch {}
+  if (/^dev_[a-zA-Z0-9_-]{8,48}$/.test(id)) return id;
+
+  let rand = "";
+  try {
+    const arr = new Uint8Array(10);
+    crypto.getRandomValues(arr);
+    rand = Array.from(arr, (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch {
+    rand = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+  id = `dev_${rand.slice(0, 20)}`;
+  try { localStorage.setItem(STORAGE.DEVICE_ID, id); } catch {}
+  return id;
+}
+
+function getLocalReloadToken() {
+  try { return String(localStorage.getItem(STORAGE.RELOAD_TOKEN) || ""); } catch { return ""; }
+}
+
+function setLocalReloadToken(tok) {
+  try { localStorage.setItem(STORAGE.RELOAD_TOKEN, String(tok || "")); } catch {}
+}
+
+function detectDeviceMeta() {
+  const ua = navigator.userAgent || "";
+  let os = "Khác";
+  if (/Android/i.test(ua)) os = "Android";
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = "iOS";
+  else if (/Windows NT/i.test(ua)) os = "Windows";
+  else if (/Mac OS X/i.test(ua)) os = "macOS";
+  else if (/CrOS/i.test(ua)) os = "ChromeOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  let browser = "Trình duyệt";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/coc_coc_browser/i.test(ua)) browser = "Cốc Cốc";
+  else if (/OPR\/|Opera/i.test(ua)) browser = "Opera";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = "Chrome";
+  else if (/Safari\//i.test(ua)) browser = "Safari";
+
+  let deviceType = "Desktop";
+  if (/iPad|Tablet/i.test(ua)) deviceType = "Tablet";
+  else if (/Mobile|Android|iPhone|iPod/i.test(ua)) deviceType = "Mobile";
+
+  const w = window.screen?.width || window.innerWidth || 0;
+  const h = window.screen?.height || window.innerHeight || 0;
+  return {
+    os,
+    browser,
+    deviceType,
+    screen: `${w}x${h}`,
+    label: `${os} • ${browser}`
+  };
+}
+
+function getCurrentPageLabel() {
+  if (kickOverlayActive) return "Đang bị Kick";
+  const sm = $("scriptModal");
+  if (sm && !sm.classList.contains("hidden") && activeScriptId) {
+    const s = scripts.find((x) => x.id === activeScriptId);
+    if (s) return `Xem script: ${s.title.slice(0, 36)}`;
+  }
+  if (currentView === "admin") return "Bảng điều khiển Admin";
+  if (currentView === "fav") return "Mục Yêu thích";
+  return "Trang chủ";
+}
+
+function fmtRelativeTime(tsMs) {
+  const diffSec = Math.max(0, Math.floor((Date.now() - Number(tsMs || 0)) / 1000));
+  if (diffSec < 10) return "Vừa xong";
+  if (diffSec < 60) return `${diffSec} giây trước`;
+  const m = Math.floor(diffSec / 60);
+  if (m < 60) return `${m} phút trước`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} giờ trước`;
+  return `${Math.floor(h / 24)} ngày trước`;
+}
+
+function fmtClockTime(tsMs) {
+  if (!tsMs) return "";
+  try {
+    return new Date(Number(tsMs)).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+  } catch { return ""; }
+}
+
+function fmtDateTime(tsMs) {
+  if (!tsMs) return "";
+  try {
+    return new Date(Number(tsMs)).toLocaleString("vi-VN", {
+      hour: "2-digit", minute: "2-digit", day: "2-digit", month: "2-digit", year: "numeric"
+    });
+  } catch { return ""; }
+}
+
+function playSoftChatChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [587.33, 880].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      const t = ctx.currentTime + idx * 0.09;
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.exponentialRampToValueAtTime(0.08, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.26);
+    });
+  } catch {}
+}
+
+function playKickAlertSound() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [320, 220, 150].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.value = freq;
+      const t = ctx.currentTime + idx * 0.14;
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.exponentialRampToValueAtTime(0.08, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.24);
+    });
+  } catch {}
+}
+
+/* ---------- 1. CLIENT PRESENCE HEARTBEAT ---------- */
+function sendPresencePing(online = true, useKeepalive = false) {
+  if (!myDeviceId) return;
+  const meta = detectDeviceMeta();
+  const payload = {
+    deviceId: myDeviceId,
+    username: session ? session.username : "Khách",
+    role: session ? (isAdmin() ? "admin" : "member") : "guest",
+    uid: fbAuth?.localId || "",
+    os: meta.os,
+    browser: meta.browser,
+    deviceType: meta.deviceType,
+    deviceLabel: meta.label,
+    screen: meta.screen,
+    page: getCurrentPageLabel(),
+    appVersion: APP_VERSION,
+    reloadToken: getLocalReloadToken(),
+    loadedAt: PAGE_LOADED_AT,
+    joinedAt: presenceJoinedAt,
+    lastSeen: Date.now(),
+    online: Boolean(online),
+    tabVisible: online ? !document.hidden : false
+  };
+
+  const url = `${FB_DB}/presence/${encodeURIComponent(myDeviceId)}.json`;
+  if (useKeepalive) {
+    try {
+      fetch(url, {
+        method: "PATCH",
+        keepalive: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deviceId: myDeviceId,
+          online: false,
+          tabVisible: false,
+          lastSeen: Date.now()
+        })
+      }).catch(() => {});
+    } catch {}
+    return;
+  }
+
+  fbDbRequest(`presence/${encodeURIComponent(myDeviceId)}`, {
+    method: "PUT",
+    body: payload,
+    timeout: 6500
+  }, false).catch(() => {});
+}
+
+function startPresenceHeartbeat() {
+  if (presencePingTimer) clearInterval(presencePingTimer);
+  sendPresencePing(true);
+  presencePingTimer = setInterval(() => {
+    if (kickOverlayActive || banSequenceActive) return;
+    sendPresencePing(true);
+  }, 15000);
+
+  window.addEventListener("pagehide", () => sendPresencePing(false, true));
+  window.addEventListener("beforeunload", () => sendPresencePing(false, true));
+}
+
+/* ---------- 2. SYSTEM CONFIG (WELCOME NOTICE, BANNER, FORCE CTRL+F5) ---------- */
+function applySystemData(data) {
+  if (!data || typeof data !== "object") {
+    systemWelcomeNotice = null;
+    systemAnnouncement = null;
+    systemForceReload = null;
+    applyBranding();
+    return;
+  }
+  systemWelcomeNotice = data.welcomeNotice && typeof data.welcomeNotice === "object" ? data.welcomeNotice : null;
+  systemAnnouncement = data.announcement && typeof data.announcement === "object" ? data.announcement : null;
+  systemForceReload = data.forceReload && typeof data.forceReload === "object" ? data.forceReload : null;
+  applyBranding();
+  if (systemForceReload) evaluateForceReload(systemForceReload, false);
+  if (currentView === "admin") {
+    renderAdminOnlineTable();
+    populateBroadcastTab();
+  }
+}
+
+async function fetchSystemConfig(showToast = false) {
+  try {
+    const data = await fbDbRequest("system", { timeout: 7000 }, false);
+    applySystemData(data);
+    if (showToast) toast("Đã tải cấu hình thông báo & cập nhật từ Database!");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function applySystemSseEvent(type, payload) {
+  if (!payload || typeof payload !== "object") return;
+  const path = String(payload.path || "/");
+  const data = payload.data;
+  const parts = path.split("/").filter(Boolean);
+
+  if (parts.length === 0) {
+    if (type === "put") {
+      const prevNoticeAt = Number(systemWelcomeNotice?.updatedAt || 0);
+      applySystemData(data);
+      maybeShowLiveWelcomeNotice(prevNoticeAt);
+      if (systemForceReload) evaluateForceReload(systemForceReload, true);
+    } else if (type === "patch" && data && typeof data === "object") {
+      if ("welcomeNotice" in data) {
+        const prevAt = Number(systemWelcomeNotice?.updatedAt || 0);
+        systemWelcomeNotice = data.welcomeNotice;
+        maybeShowLiveWelcomeNotice(prevAt);
+      }
+      if ("announcement" in data) {
+        systemAnnouncement = data.announcement;
+        applyBranding();
+      }
+      if ("forceReload" in data) {
+        systemForceReload = data.forceReload;
+        if (systemForceReload) evaluateForceReload(systemForceReload, true);
+      }
+      if (currentView === "admin") {
+        renderAdminOnlineTable();
+        populateBroadcastTab();
+      }
+    }
+    return;
+  }
+
+  const rootKey = parts[0];
+  if (rootKey === "welcomeNotice") {
+    const prevAt = Number(systemWelcomeNotice?.updatedAt || 0);
+    if (parts.length === 1) systemWelcomeNotice = data && typeof data === "object" ? data : null;
+    else if (systemWelcomeNotice) systemWelcomeNotice[parts[1]] = data;
+    else fetchSystemConfig(false);
+    maybeShowLiveWelcomeNotice(prevAt);
+    if (currentView === "admin") populateBroadcastTab();
+  } else if (rootKey === "announcement") {
+    if (parts.length === 1) systemAnnouncement = data && typeof data === "object" ? data : null;
+    else if (systemAnnouncement) systemAnnouncement[parts[1]] = data;
+    applyBranding();
+    if (currentView === "admin") populateBroadcastTab();
+  } else if (rootKey === "forceReload") {
+    if (parts.length === 1) systemForceReload = data && typeof data === "object" ? data : null;
+    else if (systemForceReload) systemForceReload[parts[1]] = data;
+    if (systemForceReload) evaluateForceReload(systemForceReload, true);
+    if (currentView === "admin") {
+      renderAdminOnlineTable();
+      populateBroadcastTab();
+    }
+  }
+}
+
+function startSystemRealtime() {
+  if (typeof window.EventSource !== "function" || systemES) return;
+  try {
+    systemES = new EventSource(`${FB_DB}/system.json`);
+    systemES.addEventListener("put", (e) => {
+      try { applySystemSseEvent("put", JSON.parse(e.data)); } catch {}
+    });
+    systemES.addEventListener("patch", (e) => {
+      try { applySystemSseEvent("patch", JSON.parse(e.data)); } catch {}
+    });
+    systemES.onerror = () => {
+      startFallbackPolling();
+    };
+  } catch {
+    startFallbackPolling();
+  }
+}
+
+/* ---------- 3. ADMIN WELCOME NOTICE POPUP ---------- */
+function shouldShowWelcomeNotice(notice) {
+  if (!notice || !notice.enabled) return false;
+  if (!String(notice.title || "").trim() && !String(notice.message || "").trim()) return false;
+  if (notice.showOncePerUpdate) {
+    const seenAt = Number(readLS(STORAGE.WELCOME_SEEN, 0)) || 0;
+    const updAt = Number(notice.updatedAt || 0);
+    if (updAt > 0 && seenAt >= updAt) return false;
+  }
+  return true;
+}
+
+function maybeShowLiveWelcomeNotice(prevUpdatedAt) {
+  if (!systemWelcomeNotice || !systemWelcomeNotice.enabled || !systemWelcomeNotice.pushLive) return;
+  if (kickOverlayActive || banSequenceActive || forceReloadTriggered) return;
+  const updAt = Number(systemWelcomeNotice.updatedAt || 0);
+  if (!updAt || updAt <= PAGE_LOADED_AT || updAt <= prevUpdatedAt || updAt <= lastLiveNoticeShownAt) return;
+  if (isAdmin() && currentView === "admin") return;
+  lastLiveNoticeShownAt = updAt;
+  openWelcomeNoticeModal(systemWelcomeNotice, null, false);
+}
+
+function openWelcomeNoticeModal(notice, onCloseCb = null, isPreview = false) {
+  if (!notice) return;
+  const typeMap = {
+    info: { icon: "📢", badge: "Thông báo từ Admin", cls: "wn-type-info" },
+    update: { icon: "🚀", badge: "Cập nhật mới từ Admin", cls: "wn-type-update" },
+    warning: { icon: "⚠️", badge: "Lưu ý quan trọng", cls: "wn-type-warning" },
+    event: { icon: "🎉", badge: "Sự kiện từ Admin", cls: "wn-type-event" }
+  };
+  const cfg = typeMap[notice.type] || typeMap.info;
+  const card = $("wnModalCard");
+  card.className = `glass-dialog welcome-dialog ${cfg.cls}`;
+  $("wnModalIcon").textContent = cfg.icon;
+  $("wnModalBadge").textContent = isPreview ? `${cfg.badge} (Xem trước)` : cfg.badge;
+  $("wnModalTitle").textContent = String(notice.title || "Thông báo từ Quản trị viên");
+  $("wnModalMessage").textContent = String(notice.message || "");
+  $("wnModalTime").textContent = notice.updatedAt ? `Cập nhật: ${fmtDateTime(notice.updatedAt)}` : "Thông báo hệ thống";
+  $("wnModalConfirmBtn").textContent = String(notice.buttonText || "Đã hiểu").trim() || "Đã hiểu";
+
+  welcomeNoticeCallback = { fn: onCloseCb, isPreview, updatedAt: Number(notice.updatedAt || 0) };
+  $("welcomeNoticeModal").classList.remove("hidden");
+}
+
+function closeWelcomeNoticeModal() {
+  $("welcomeNoticeModal").classList.add("hidden");
+  const cb = welcomeNoticeCallback;
+  welcomeNoticeCallback = null;
+  if (cb && !cb.isPreview && cb.updatedAt > 0) {
+    writeLS(STORAGE.WELCOME_SEEN, cb.updatedAt);
+  }
+  if (cb && typeof cb.fn === "function") {
+    cb.fn();
+  }
+}
+
+/* ---------- 4. FORCE CTRL + F5 (HARD RELOAD CHO THIẾT BỊ BẢN CŨ) ---------- */
+function evaluateForceReload(cmd, isLiveEvent = false, isSingleDevice = false) {
+  if (!cmd || !cmd.token || forceReloadTriggered) return;
+  const token = String(cmd.token);
+  const savedToken = getLocalReloadToken();
+  let sessionReloaded = "";
+  try { sessionReloaded = String(sessionStorage.getItem("pedatore_reloaded_token") || ""); } catch {}
+
+  if (sessionReloaded === token || savedToken === token) return;
+
+  if (!isSingleDevice && cmd.skipAdmin && isAdmin()) {
+    setLocalReloadToken(token);
+    return;
+  }
+
+  if (isSingleDevice) {
+    if (Date.now() - Number(cmd.issuedAt || 0) > 5 * 60 * 1000) {
+      setLocalReloadToken(token);
+      return;
+    }
+    triggerForceReload(cmd.reason || "Quản trị viên yêu cầu làm mới trang (Ctrl+F5).", token);
+    return;
+  }
+
+  const targetVer = String(cmd.targetVersion || "").trim();
+  const issuedAt = Number(cmd.issuedAt || 0);
+  const versionMismatch = Boolean(targetVer && targetVer !== APP_VERSION);
+  const loadedBeforeCommand = Boolean(issuedAt > 0 && PAGE_LOADED_AT < issuedAt);
+  const hadOlderToken = Boolean(savedToken && savedToken !== token);
+
+  if (!isLiveEvent && !versionMismatch && !loadedBeforeCommand && !hadOlderToken) {
+    setLocalReloadToken(token);
+    return;
+  }
+
+  if (versionMismatch || loadedBeforeCommand || hadOlderToken) {
+    triggerForceReload(
+      cmd.reason || "Quản trị viên vừa phát hành bản cập nhật mới. Trang sẽ tự động tải lại (Ctrl+F5)!",
+      token
+    );
+  }
+}
+
+async function performHardReloadNow(token) {
+  setLocalReloadToken(token);
+  try { sessionStorage.setItem("pedatore_reloaded_token", String(token)); } catch {}
+
+  try {
+    if ("caches" in window && typeof caches.keys === "function") {
+      const keys = await caches.keys();
+      await Promise.allSettled(keys.map((k) => caches.delete(k)));
+    }
+  } catch {}
+
+  try {
+    if ("serviceWorker" in navigator && navigator.serviceWorker.getRegistrations) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.allSettled(regs.map((r) => r.unregister()));
+    }
+  } catch {}
+
+  try {
+    await Promise.allSettled([
+      fetch("./", { cache: "reload" }),
+      fetch("index.html", { cache: "reload" }),
+      fetch("style.css", { cache: "reload" }),
+      fetch("app.js", { cache: "reload" })
+    ]);
+  } catch {}
+
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("_v", String(token));
+    window.location.replace(url.toString());
+  } catch {
+    window.location.reload();
+  }
+}
+
+function triggerForceReload(reason, token) {
+  if (forceReloadTriggered) return;
+  forceReloadTriggered = true;
+  setLocalReloadToken(token);
+  try { sessionStorage.setItem("pedatore_reloaded_token", String(token)); } catch {}
+
+  wantsPlaying = false;
+  stopCurrentPlayback(true);
+  clearIntroTimers();
+
+  const overlay = $("forceReloadOverlay");
+  const reasonEl = $("frOverlayReason");
+  const numEl = $("frCountdownNum");
+  const nowBtn = $("frReloadNowBtn");
+
+  if (!overlay) {
+    performHardReloadNow(token);
+    return;
+  }
+
+  if (reasonEl) reasonEl.textContent = reason;
+  let sec = 3;
+  if (numEl) numEl.textContent = String(sec);
+  overlay.classList.remove("hidden");
+
+  if (nowBtn) {
+    nowBtn.onclick = () => {
+      if (forceReloadCountdownTimer) clearInterval(forceReloadCountdownTimer);
+      nowBtn.disabled = true;
+      nowBtn.textContent = "Đang xóa cache & tải lại...";
+      performHardReloadNow(token);
+    };
+  }
+
+  Promise.allSettled([
+    fetch("index.html", { cache: "reload" }),
+    fetch("style.css", { cache: "reload" }),
+    fetch("app.js", { cache: "reload" })
+  ]).catch(() => {});
+
+  forceReloadCountdownTimer = setInterval(() => {
+    sec -= 1;
+    if (numEl) numEl.textContent = String(Math.max(0, sec));
+    if (sec <= 0) {
+      clearInterval(forceReloadCountdownTimer);
+      forceReloadCountdownTimer = null;
+      performHardReloadNow(token);
+    }
+  }, 1000);
+}
+
+/* ---------- 5. CLIENT COMMANDS WATCHER (KICK & SINGLE-DEVICE F5) ---------- */
+function handleClientCommandSnapshot(cmdObj) {
+  if (!cmdObj || typeof cmdObj !== "object") {
+    if (kickOverlayActive) releaseKickScreen(true);
+    return;
+  }
+
+  if (cmdObj.forceReload && typeof cmdObj.forceReload === "object") {
+    evaluateForceReload(cmdObj.forceReload, true, true);
+  }
+
+  const kick = cmdObj.kick && typeof cmdObj.kick === "object" ? cmdObj.kick : null;
+  if (!kick) {
+    if (kickOverlayActive) releaseKickScreen(true);
+    return;
+  }
+
+  if (isAdmin()) return;
+
+  const now = Date.now();
+  const kickUntil = Number(kick.kickUntil || 0);
+  const lastHandledKickId = String(readLS(STORAGE.LAST_KICK_ID, "") || "");
+  const isPermanent = kickUntil === -1;
+  const isTimedActive = kickUntil > now;
+  const isFreshSingleKick = kick.kickId && kick.kickId !== lastHandledKickId && (now - Number(kick.kickedAt || 0)) < 180000;
+
+  if (isPermanent || isTimedActive || isFreshSingleKick) {
+    activateKickScreen(kick);
+  } else if (kickOverlayActive) {
+    releaseKickScreen(false);
+  }
+}
+
+function activateKickScreen(kick) {
+  if (activeKickObj && activeKickObj.kickId === kick.kickId && kickOverlayActive) return;
+  activeKickObj = kick;
+  kickOverlayActive = true;
+  if (kick.kickId) writeLS(STORAGE.LAST_KICK_ID, kick.kickId);
+
+  clearIntroTimers();
+  wantsPlaying = false;
+  stopCurrentPlayback(true);
+  if (session && !isAdmin()) {
+    clearLocalAuthState();
+    updateAuthUI();
+    renderUserCounts();
+  }
+  sendPresencePing(false, false);
+
+  ["introOverlay", "musicPromptModal", "collabOverlay", "scriptModal", "authModal", "welcomeNoticeModal", "clientChatWidget"].forEach((id) => {
+    const el = $(id);
+    if (el) el.classList.add("hidden");
+  });
+
+  const overlay = $("kickOverlay");
+  const reasonEl = $("kickOverlayReason");
+  const metaEl = $("kickOverlayMeta");
+  const countText = $("kickCountdownText");
+  const reconnectBtn = $("kickReconnectBtn");
+
+  if (reasonEl) reasonEl.textContent = String(kick.reason || "Bạn đã bị quản trị viên kick khỏi trang web.");
+  if (metaEl) metaEl.textContent = `Mã thiết bị: ${myDeviceId} • Thời điểm: ${fmtDateTime(kick.kickedAt || Date.now())}`;
+  overlay.classList.remove("hidden");
+  playKickAlertSound();
+
+  if (kickCountdownTimer) clearInterval(kickCountdownTimer);
+
+  const kickUntil = Number(kick.kickUntil || 0);
+  if (kickUntil === -1) {
+    if (countText) countText.textContent = "Thiết bị đang bị giữ khóa bởi Quản trị viên cho tới khi được gỡ lệnh.";
+    if (reconnectBtn) {
+      reconnectBtn.disabled = true;
+      reconnectBtn.textContent = "🔒 Đang chờ Admin gỡ lệnh Kick";
+    }
+    return;
+  }
+
+  const unlockAt = kickUntil > Date.now() ? kickUntil : Date.now() + 15000;
+  const updateTick = () => {
+    const remainSec = Math.ceil((unlockAt - Date.now()) / 1000);
+    if (remainSec > 0) {
+      const m = Math.floor(remainSec / 60);
+      const s = remainSec % 60;
+      const str = m > 0 ? `${m} phút ${String(s).padStart(2, "0")} giây` : `${s} giây`;
+      if (countText) countText.textContent = `Có thể kết nối lại sau ${str}...`;
+      if (reconnectBtn) {
+        reconnectBtn.disabled = true;
+        reconnectBtn.textContent = `⏳ Chờ ${str}`;
+      }
+    } else {
+      if (kickCountdownTimer) {
+        clearInterval(kickCountdownTimer);
+        kickCountdownTimer = null;
+      }
+      if (countText) countText.textContent = "Đã hết thời gian chờ — bạn có thể quay lại trang web.";
+      if (reconnectBtn) {
+        reconnectBtn.disabled = false;
+        reconnectBtn.textContent = "🔄 Vào lại trang web";
+      }
+    }
+  };
+  updateTick();
+  kickCountdownTimer = setInterval(updateTick, 1000);
+}
+
+function releaseKickScreen(showNotice = false) {
+  if (kickCountdownTimer) {
+    clearInterval(kickCountdownTimer);
+    kickCountdownTimer = null;
+  }
+  kickOverlayActive = false;
+  activeKickObj = null;
+  const overlay = $("kickOverlay");
+  if (overlay) overlay.classList.add("hidden");
+  sendPresencePing(true);
+  if (showNotice) toast("Quản trị viên đã gỡ lệnh Kick cho máy của bạn!");
+}
+
+async function fetchClientCommandsOnce() {
+  if (!myDeviceId) return;
+  try {
+    const data = await fbDbRequest(`device_commands/${encodeURIComponent(myDeviceId)}`, { timeout: 6500 }, false);
+    handleClientCommandSnapshot(data);
+  } catch {}
+}
+
+function startClientCommandsWatcher() {
+  if (!myDeviceId) return;
+  if (clientCommandsPollTimer) clearInterval(clientCommandsPollTimer);
+  clientCommandsPollTimer = setInterval(() => {
+    if (document.hidden && !kickOverlayActive) return;
+    fetchClientCommandsOnce();
+  }, 8000);
+
+  if (typeof window.EventSource !== "function") return;
+  if (clientCommandsES) {
+    try { clientCommandsES.close(); } catch {}
+    clientCommandsES = null;
+  }
+  try {
+    clientCommandsES = new EventSource(`${FB_DB}/device_commands/${encodeURIComponent(myDeviceId)}.json`);
+    const onCmdEvt = () => { fetchClientCommandsOnce(); };
+    clientCommandsES.addEventListener("put", (e) => {
+      try {
+        const p = JSON.parse(e.data);
+        if (p && p.path === "/") handleClientCommandSnapshot(p.data);
+        else onCmdEvt();
+      } catch { onCmdEvt(); }
+    });
+    clientCommandsES.addEventListener("patch", onCmdEvt);
+  } catch {}
+}
+
+/* ---------- 6. CLIENT 1-ON-1 CHAT VỚI ADMIN ---------- */
+function normalizeChatList(raw) {
+  if (!raw || typeof raw !== "object") return [];
+  const arr = [];
+  Object.entries(raw).forEach(([id, m]) => {
+    if (!m || typeof m !== "object" || !m.text) return;
+    arr.push({
+      id,
+      sender: m.sender === "admin" ? "admin" : "client",
+      senderName: String(m.senderName || (m.sender === "admin" ? "Admin" : "Khách")),
+      text: String(m.text),
+      createdAtMs: Number(m.createdAtMs) || 0
+    });
+  });
+  arr.sort((a, b) => a.createdAtMs - b.createdAtMs);
+  return arr;
+}
+
+function renderClientChatUI(autoPopupOnNewAdminMsg = false) {
+  const fab = $("clientChatFab");
+  const widget = $("clientChatWidget");
+  const box = $("clientChatMessages");
+  const badge = $("clientChatUnreadBadge");
+  if (!fab || !widget || !box) return;
+
+  if (!clientChatMessages.length || isAdmin()) {
+    fab.classList.add("hidden");
+    widget.classList.add("hidden");
+    clientChatOpen = false;
+    return;
+  }
+
+  const unreadAdminMsgs = clientChatMessages.filter(
+    (m) => m.sender === "admin" && m.createdAtMs > clientChatLastSeenMs
+  );
+
+  if (autoPopupOnNewAdminMsg && unreadAdminMsgs.length > 0 && !kickOverlayActive && !banSequenceActive) {
+    playSoftChatChime();
+    if (!clientChatOpen) {
+      clientChatOpen = true;
+      toast("💬 Quản trị viên vừa gửi tin nhắn cho bạn!");
+    }
+  }
+
+  if (clientChatOpen) {
+    const latestMs = clientChatMessages[clientChatMessages.length - 1]?.createdAtMs || Date.now();
+    if (latestMs > clientChatLastSeenMs) {
+      clientChatLastSeenMs = latestMs;
+      writeLS(STORAGE.CLIENT_CHAT_SEEN, clientChatLastSeenMs);
+    }
+    fab.classList.add("hidden");
+    widget.classList.remove("hidden");
+  } else {
+    widget.classList.add("hidden");
+    fab.classList.remove("hidden");
+    const cnt = unreadAdminMsgs.length;
+    if (badge) {
+      badge.textContent = String(cnt);
+      badge.classList.toggle("hidden", cnt <= 0);
+    }
+  }
+
+  box.innerHTML = clientChatMessages.map((m) => {
+    const isMe = m.sender === "client";
+    return `
+      <div class="chat-bubble-row ${isMe ? "from-me" : "from-other"}">
+        <div class="chat-bubble-meta">${isMe ? "Bạn" : "🛡️ Admin"} • ${esc(fmtClockTime(m.createdAtMs))}</div>
+        <div class="chat-bubble">${esc(m.text)}</div>
+      </div>
+    `;
+  }).join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+async function fetchClientChatOnce() {
+  if (!myDeviceId || isAdmin()) return;
+  try {
+    const data = await fbDbRequest(`device_chats/${encodeURIComponent(myDeviceId)}`, { timeout: 6500 }, false);
+    const prevMaxAdmin = clientChatMessages.filter((m) => m.sender === "admin").reduce((a, b) => Math.max(a, b.createdAtMs), 0);
+    clientChatMessages = normalizeChatList(data);
+    const newMaxAdmin = clientChatMessages.filter((m) => m.sender === "admin").reduce((a, b) => Math.max(a, b.createdAtMs), 0);
+    const hasNewAdmin = clientChatInitialized && newMaxAdmin > prevMaxAdmin;
+    const hasUnreadOnBoot = !clientChatInitialized && newMaxAdmin > clientChatLastSeenMs;
+    clientChatInitialized = true;
+    renderClientChatUI(hasNewAdmin || hasUnreadOnBoot);
+  } catch {}
+}
+
+function startClientChatWatcher() {
+  if (!myDeviceId) return;
+  if (clientChatPollTimer) clearInterval(clientChatPollTimer);
+  clientChatPollTimer = setInterval(() => {
+    if (document.hidden || isAdmin()) return;
+    fetchClientChatOnce();
+  }, 10000);
+
+  if (typeof window.EventSource !== "function") return;
+  if (clientChatES) {
+    try { clientChatES.close(); } catch {}
+    clientChatES = null;
+  }
+  try {
+    clientChatES = new EventSource(`${FB_DB}/device_chats/${encodeURIComponent(myDeviceId)}.json`);
+    const onEvt = () => { if (!isAdmin()) fetchClientChatOnce(); };
+    clientChatES.addEventListener("put", onEvt);
+    clientChatES.addEventListener("patch", onEvt);
+  } catch {}
+}
+
+async function sendClientChatReply(text) {
+  const clean = String(text || "").trim();
+  if (!clean || !myDeviceId) return;
+  const entry = {
+    sender: "client",
+    senderName: session?.username ? `@${session.username}` : "Khách",
+    text: clean.slice(0, 600),
+    createdAtMs: Date.now()
+  };
+  const res = await fbDbRequest(`device_chats/${encodeURIComponent(myDeviceId)}`, {
+    method: "POST",
+    body: entry
+  }, false);
+  const id = res?.name || `c_${Date.now()}`;
+  clientChatMessages.push({ ...entry, id });
+  clientChatLastSeenMs = entry.createdAtMs;
+  writeLS(STORAGE.CLIENT_CHAT_SEEN, clientChatLastSeenMs);
+  renderClientChatUI(false);
+}
+
+/* ---------- 7. ADMIN LIVE MONITORING (PRESENCE, COMMANDS, 1-ON-1 CHATS) ---------- */
+function getDeviceOnlineStatus(d, now = Date.now()) {
+  if (!d) return "offline";
+  const age = now - Number(d.lastSeen || 0);
+  if (d.online === false) return "offline";
+  if (d.tabVisible !== false && age < 45000) return "online";
+  if (age < 95000) return "away";
+  return "offline";
+}
+
+function isDeviceOutdated(d) {
+  if (!d) return false;
+  const devVer = String(d.appVersion || "").trim();
+  const targetVer = String(systemForceReload?.targetVersion || APP_VERSION).trim();
+  if (devVer && targetVer && devVer !== targetVer) return true;
+  if (systemForceReload?.token && systemForceReload?.issuedAt) {
+    const devTok = String(d.reloadToken || "");
+    const devLoaded = Number(d.loadedAt || 0);
+    if (devTok !== String(systemForceReload.token) && devLoaded > 0 && devLoaded < Number(systemForceReload.issuedAt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getUnreadChatCountForDevice(deviceId) {
+  const list = normalizeChatList(adminChatsMap[deviceId]);
+  const readAt = Number(adminChatReadMap[deviceId] || 0);
+  return list.filter((m) => m.sender === "client" && m.createdAtMs > readAt).length;
+}
+
+function getTotalAdminUnreadChats() {
+  return Object.keys(adminChatsMap || {}).reduce((acc, devId) => acc + getUnreadChatCountForDevice(devId), 0);
+}
+
+function getOnlineSummary() {
+  const now = Date.now();
+  let active = 0;
+  let away = 0;
+  let outdated = 0;
+  Object.values(presenceMap || {}).forEach((d) => {
+    const st = getDeviceOnlineStatus(d, now);
+    if (st === "online") active++;
+    else if (st === "away") away++;
+    if (st !== "offline" && isDeviceOutdated(d)) outdated++;
+  });
+  return {
+    active,
+    away,
+    totalOnline: active + away,
+    outdated,
+    unreadChats: getTotalAdminUnreadChats()
+  };
+}
+
+function updateOnlineBadges() {
+  const sum = getOnlineSummary();
+  const tabBadge = $("adminOnlineBadge");
+  if (tabBadge) tabBadge.textContent = String(sum.totalOnline);
+  const unreadBadge = $("adminChatUnreadBadge");
+  if (unreadBadge) {
+    unreadBadge.textContent = String(sum.unreadChats);
+    unreadBadge.classList.toggle("hidden", sum.unreadChats <= 0);
+  }
+  const ovOnline = $("ovOnline");
+  if (ovOnline) ovOnline.textContent = String(sum.totalOnline);
+  const aEl = $("onlActiveCount");
+  if (aEl) aEl.textContent = String(sum.active);
+  const awEl = $("onlAwayCount");
+  if (awEl) awEl.textContent = String(sum.away);
+  const outEl = $("onlOutdatedCount");
+  if (outEl) outEl.textContent = String(sum.outdated);
+  const unEl = $("onlUnreadCount");
+  if (unEl) unEl.textContent = String(sum.unreadChats);
+}
+
+function renderAdminOnlineTable() {
+  updateOnlineBadges();
+  const tbody = $("adminOnlineTable");
+  if (!tbody) return;
+
+  if (!isAdmin()) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted small">Chỉ Admin mới có quyền xem thiết bị online.</td></tr>`;
+    return;
+  }
+  if (presenceRemoteState === "denied") {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted small">Database đang chặn quyền đọc nhánh <code>presence</code> (403). Hãy cập nhật Database Rules mới!</td></tr>`;
+    return;
+  }
+
+  const now = Date.now();
+  const q = ($("adminOnlineFilter")?.value || "").trim().toLowerCase();
+  const showOffline = Boolean($("showOfflineDevices")?.checked);
+
+  let rows = Object.values(presenceMap || {}).map((d) => {
+    const st = getDeviceOnlineStatus(d, now);
+    const kickObj = adminCommandsMap[d.deviceId]?.kick || null;
+    const isKicked = Boolean(kickObj && (Number(kickObj.kickUntil) === -1 || Number(kickObj.kickUntil) > now));
+    const unread = getUnreadChatCountForDevice(d.deviceId);
+    const outdated = isDeviceOutdated(d);
+    return { ...d, _status: st, _isKicked: isKicked, _unread: unread, _outdated: outdated };
+  });
+
+  rows = rows.filter((r) => {
+    if (!showOffline && r._status === "offline" && !r._isKicked && r._unread === 0) return false;
+    if (!q) return true;
+    const hay = `${r.deviceId} ${r.username} ${r.role} ${r.deviceLabel} ${r.page} ${r.appVersion}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  const statusOrder = { online: 0, away: 1, offline: 2 };
+  rows.sort((a, b) => {
+    if (b._unread !== a._unread) return b._unread - a._unread;
+    const sd = statusOrder[a._status] - statusOrder[b._status];
+    if (sd !== 0) return sd;
+    return Number(b.lastSeen || 0) - Number(a.lastSeen || 0);
+  });
+
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="muted small">Không có thiết bị nào khớp bộ lọc hiện tại.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = rows.map((d) => {
+    const isSelf = d.deviceId === myDeviceId;
+    const stLabel = d._status === "online" ? "Đang xem trang" : (d._status === "away" ? "Tab ẩn" : "Đã rời đi");
+    const roleCls = d.role === "admin" ? "admin" : "";
+    const roleTxt = d.role === "admin" ? "ADMIN" : (d.role === "member" ? "MEMBER" : "KHÁCH");
+    const verHtml = d._outdated
+      ? `<span class="ver-badge outdated">⚠️ v${esc(d.appVersion || "?")} • Bản cũ</span>`
+      : `<span class="ver-badge latest">✓ v${esc(d.appVersion || APP_VERSION)} • Mới nhất</span>`;
+    const kickBadge = d._isKicked ? `<span class="ver-badge kicked">⛔ Đang bị Kick</span>` : "";
+    const shortId = d.deviceId.length > 14 ? `${d.deviceId.slice(0, 12)}…` : d.deviceId;
+    const chatCountHtml = d._unread > 0 ? ` <span class="tab-badge unread" style="margin-left:2px">${d._unread}</span>` : "";
+
+    return `
+      <tr>
+        <td>
+          <div class="device-status-cell">
+            <span class="presence-dot ${d._status}" title="${stLabel}"></span>
+            <div>
+              <div><strong>${stLabel}</strong>${isSelf ? `<span class="self-tag">Máy này</span>` : ""}</div>
+              <div class="device-id-code" title="${esc(d.deviceId)}">${esc(shortId)}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <strong>${d.username && d.username !== "Khách" ? "@" + esc(d.username) : "Khách"}</strong>
+          <div><span class="role-badge ${roleCls}">${roleTxt}</span></div>
+        </td>
+        <td>
+          <div>${esc(d.deviceLabel || "Không rõ")}</div>
+          <div class="muted small">${esc(d.deviceType || "Desktop")} • ${esc(d.screen || "")}</div>
+        </td>
+        <td>
+          <div>${esc(d.page || "Trang chủ")}</div>
+          <div>${verHtml} ${kickBadge}</div>
+        </td>
+        <td>
+          <div>${esc(fmtRelativeTime(d.lastSeen))}</div>
+          <div class="muted small">Vào lúc ${esc(fmtClockTime(d.joinedAt || d.lastSeen))}</div>
+        </td>
+        <td>
+          <div class="row-actions">
+            ${isSelf ? "" : `<button class="btn btn-xs btn-primary" data-dact="chat" data-did="${esc(d.deviceId)}" type="button">💬 Chat${chatCountHtml}</button>`}
+            ${isSelf ? "" : `<button class="btn btn-xs btn-warn" data-dact="f5" data-did="${esc(d.deviceId)}" type="button" title="Buộc máy này Ctrl+F5">🔄 F5</button>`}
+            ${isSelf ? `<span class="muted small">Máy Admin</span>` : (d._isKicked
+              ? `<button class="btn btn-xs btn-ghost" data-dact="unkick" data-did="${esc(d.deviceId)}" type="button">🔓 Gỡ Kick</button>`
+              : `<button class="btn btn-xs btn-danger" data-dact="kick" data-did="${esc(d.deviceId)}" type="button">⛔ Kick</button>`
+            )}
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+  tbody.querySelectorAll("button[data-dact]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const did = btn.dataset.did;
+      const act = btn.dataset.dact;
+      if (act === "chat") openAdminChatModal(did);
+      if (act === "kick") openAdminKickModal(did);
+      if (act === "unkick") unkickDevice(did);
+      if (act === "f5") forceReloadSingleDevice(did);
+    });
+  });
+
+  if (activeAdminChatDeviceId && !$("adminChatModal").classList.contains("hidden")) {
+    updateAdminChatHeader(activeAdminChatDeviceId);
+  }
+}
+
+async function fetchRemotePresence(showToast = false) {
+  if (!isAdmin()) return false;
+  try {
+    const data = await fbDbRequest("presence", { timeout: 8000 }, true);
+    presenceMap = data && typeof data === "object" ? data : {};
+    presenceRemoteState = "loaded";
+    renderAdminOnlineTable();
+    populateBroadcastTab();
+    if (showToast) toast(`Đã làm mới danh sách thiết bị từ Database (${getOnlineSummary().totalOnline} đang online)!`);
+    return true;
+  } catch (err) {
+    if (err.status === 403 || /permission denied/i.test(String(err.message))) {
+      presenceRemoteState = "denied";
+      renderAdminOnlineTable();
+      if (showToast) toast("Database chặn đọc nhánh presence (403) — kiểm tra lại Database Rules!");
+    } else if (err.status === 401 || err.message === "AUTH_REQUIRED") {
+      handleFbSessionExpired();
+    } else {
+      presenceRemoteState = "error";
+      if (showToast) toast("Không tải được danh sách thiết bị từ Database.");
+    }
+    return false;
+  }
+}
+
+async function fetchAdminCommands() {
+  if (!isAdmin()) return false;
+  try {
+    const data = await fbDbRequest("device_commands", { timeout: 7500 }, true);
+    adminCommandsMap = data && typeof data === "object" ? data : {};
+    renderAdminOnlineTable();
+    return true;
+  } catch { return false; }
+}
+
+async function fetchAdminChats() {
+  if (!isAdmin()) return false;
+  try {
+    const data = await fbDbRequest("device_chats", { timeout: 7500 }, true);
+    const prevMap = adminChatsMap || {};
+    const nextMap = data && typeof data === "object" ? data : {};
+
+    if (adminChatsInitialized) {
+      Object.keys(nextMap).forEach((devId) => {
+        const oldList = normalizeChatList(prevMap[devId]);
+        const newList = normalizeChatList(nextMap[devId]);
+        const oldMax = oldList.filter((m) => m.sender === "client").reduce((a, b) => Math.max(a, b.createdAtMs), 0);
+        const latestNew = newList.filter((m) => m.sender === "client" && m.createdAtMs > oldMax);
+        if (latestNew.length && activeAdminChatDeviceId !== devId) {
+          const last = latestNew[latestNew.length - 1];
+          playSoftChatChime();
+          toast(`💬 Tin nhắn từ ${last.senderName}: "${last.text.slice(0, 48)}"`);
+        }
+      });
+    }
+
+    adminChatsMap = nextMap;
+    adminChatsInitialized = true;
+    renderAdminOnlineTable();
+    if (activeAdminChatDeviceId && !$("adminChatModal").classList.contains("hidden")) {
+      renderAdminChatMessages(activeAdminChatDeviceId);
+    }
+    return true;
+  } catch { return false; }
+}
+
+function stopAdminLiveFeatures() {
+  [presencePollTimer, presenceUiTickTimer, adminCommandsPollTimer, adminChatsPollTimer].forEach((t) => {
+    if (t) clearInterval(t);
+  });
+  presencePollTimer = null;
+  presenceUiTickTimer = null;
+  adminCommandsPollTimer = null;
+  adminChatsPollTimer = null;
+
+  [presenceES, adminCommandsES, adminChatsES].forEach((es) => {
+    if (es) { try { es.close(); } catch {} }
+  });
+  presenceES = null;
+  adminCommandsES = null;
+  adminChatsES = null;
+  presenceMap = {};
+  adminCommandsMap = {};
+  adminChatsMap = {};
+  adminChatsInitialized = false;
+  presenceRemoteState = "idle";
+}
+
+async function startAdminLiveFeatures() {
+  if (!isAdmin()) return;
+  stopAdminLiveFeatures();
+
+  await Promise.allSettled([
+    fetchRemotePresence(false),
+    fetchAdminCommands(),
+    fetchAdminChats()
+  ]);
+
+  presenceUiTickTimer = setInterval(() => {
+    if (currentView === "admin" && !document.hidden) {
+      renderAdminOnlineTable();
+    }
+  }, 5000);
+
+  presencePollTimer = setInterval(() => {
+    if (!document.hidden && isAdmin()) {
+      fetchRemotePresence(false);
+      fetchAdminCommands();
+      fetchAdminChats();
+    }
+  }, 12000);
+
+  if (typeof window.EventSource !== "function") return;
+  const token = await getValidFbToken(false);
+  if (!token || !isAdmin()) return;
+
+  try {
+    presenceES = new EventSource(`${FB_DB}/presence.json?auth=${encodeURIComponent(token)}`);
+    const onPresenceEvt = () => { fetchRemotePresence(false); };
+    presenceES.addEventListener("put", (e) => {
+      try {
+        const p = JSON.parse(e.data);
+        if (p && p.path === "/") {
+          presenceMap = p.data && typeof p.data === "object" ? p.data : {};
+          presenceRemoteState = "loaded";
+          renderAdminOnlineTable();
+        } else {
+          onPresenceEvt();
+        }
+      } catch { onPresenceEvt(); }
+    });
+    presenceES.addEventListener("patch", onPresenceEvt);
+    presenceES.addEventListener("auth_revoked", async () => {
+      const fresh = await getValidFbToken(true);
+      if (fresh && isAdmin()) startAdminLiveFeatures();
+    });
+  } catch {}
+
+  try {
+    adminChatsES = new EventSource(`${FB_DB}/device_chats.json?auth=${encodeURIComponent(token)}`);
+    const onChatEvt = () => { fetchAdminChats(); };
+    adminChatsES.addEventListener("put", onChatEvt);
+    adminChatsES.addEventListener("patch", onChatEvt);
+    adminChatsES.addEventListener("auth_revoked", async () => {
+      const fresh = await getValidFbToken(true);
+      if (fresh && isAdmin()) startAdminLiveFeatures();
+    });
+  } catch {}
+
+  try {
+    adminCommandsES = new EventSource(`${FB_DB}/device_commands.json?auth=${encodeURIComponent(token)}`);
+    const onCmdEvt = () => { fetchAdminCommands(); };
+    adminCommandsES.addEventListener("put", onCmdEvt);
+    adminCommandsES.addEventListener("patch", onCmdEvt);
+  } catch {}
+}
+
+/* ---------- 8. ADMIN ACTIONS: KICK, UNKICK, CLEAN OFFLINE, SINGLE/ALL CTRL+F5 ---------- */
+function openAdminKickModal(deviceId) {
+  if (!isAdmin() || !deviceId || deviceId === myDeviceId) return;
+  pendingKickDeviceId = deviceId;
+  const d = presenceMap[deviceId];
+  const label = d
+    ? `${d.username && d.username !== "Khách" ? "@" + d.username : "Khách"} • ${d.deviceLabel || "Thiết bị"} (${deviceId})`
+    : deviceId;
+  $("kickTargetInfo").textContent = `Thiết bị mục tiêu: ${label}`;
+  $("kickReasonInput").value = "Bạn đã bị quản trị viên kick khỏi trang web.";
+  $("kickDurationSelect").value = "0";
+  $("adminKickModal").classList.remove("hidden");
+  $("kickReasonInput").focus();
+}
+
+async function confirmKickDevice() {
+  if (!isAdmin() || !pendingKickDeviceId) return;
+  const deviceId = pendingKickDeviceId;
+  const reason = $("kickReasonInput").value.trim() || "Bạn đã bị quản trị viên kick khỏi trang web.";
+  const durationMin = Number($("kickDurationSelect").value);
+  const now = Date.now();
+  const kickUntil = durationMin === -1 ? -1 : (durationMin > 0 ? now + durationMin * 60000 : now + 15000);
+  const kickPayload = {
+    kickId: `kick_${now}_${Math.random().toString(36).slice(2, 7)}`,
+    reason,
+    durationMin,
+    kickedAt: now,
+    kickUntil,
+    by: session?.username || "admin"
+  };
+
+  const btn = $("kickModalConfirmBtn");
+  btn.disabled = true;
+  btn.textContent = "Đang gửi lệnh Kick...";
+  try {
+    await fbDbRequest(`device_commands/${encodeURIComponent(deviceId)}/kick`, {
+      method: "PUT",
+      body: kickPayload
+    }, true);
+    adminCommandsMap[deviceId] = { ...(adminCommandsMap[deviceId] || {}), kick: kickPayload };
+    $("adminKickModal").classList.add("hidden");
+    pendingKickDeviceId = null;
+    renderAdminOnlineTable();
+    toast("Đã gửi lệnh Kick thiết bị lên Database!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "⛔ Xác nhận Kick";
+  }
+}
+
+async function unkickDevice(deviceId) {
+  if (!isAdmin() || !deviceId) return;
+  try {
+    await fbDbRequest(`device_commands/${encodeURIComponent(deviceId)}/kick`, { method: "DELETE" }, true);
+    if (adminCommandsMap[deviceId]) delete adminCommandsMap[deviceId].kick;
+    renderAdminOnlineTable();
+    toast("Đã gỡ lệnh Kick cho thiết bị!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+async function forceReloadSingleDevice(deviceId) {
+  if (!isAdmin() || !deviceId) return;
+  const d = presenceMap[deviceId];
+  const name = d ? `${d.username || "Khách"} (${d.deviceLabel || deviceId})` : deviceId;
+  if (!confirm(`Buộc máy ${name} tải lại trang xóa cache (Ctrl+F5) ngay bây giờ?`)) return;
+  const payload = {
+    token: `fr_one_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    reason: "Quản trị viên yêu cầu làm mới trang (Ctrl+F5) để cập nhật dữ liệu mới nhất.",
+    issuedAt: Date.now(),
+    issuedBy: session?.username || "admin"
+  };
+  try {
+    await fbDbRequest(`device_commands/${encodeURIComponent(deviceId)}/forceReload`, {
+      method: "PUT",
+      body: payload
+    }, true);
+    toast("Đã gửi lệnh buộc Ctrl+F5 tới thiết bị!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+async function cleanOfflineDevices() {
+  if (!isAdmin()) return;
+  const now = Date.now();
+  const offlineIds = Object.values(presenceMap || {})
+    .filter((d) => d.deviceId !== myDeviceId && getDeviceOnlineStatus(d, now) === "offline")
+    .map((d) => d.deviceId);
+  if (!offlineIds.length) {
+    toast("Không có thiết bị offline nào cần dọn.");
+    return;
+  }
+  if (!confirm(`Xóa ${offlineIds.length} bản ghi thiết bị đã offline khỏi Database?`)) return;
+  try {
+    const patchBody = {};
+    offlineIds.forEach((id) => { patchBody[id] = null; });
+    await fbDbRequest("presence", { method: "PATCH", body: patchBody }, true);
+    offlineIds.forEach((id) => { delete presenceMap[id]; });
+    renderAdminOnlineTable();
+    toast(`Đã dọn ${offlineIds.length} thiết bị offline khỏi Database!`);
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+/* ---------- 9. ADMIN 1-ON-1 CHAT MODAL ---------- */
+function updateAdminChatHeader(deviceId) {
+  const d = presenceMap[deviceId];
+  const st = getDeviceOnlineStatus(d);
+  const dot = $("adminChatOnlineDot");
+  if (dot) dot.className = `presence-dot ${st}`;
+  const displayName = d
+    ? `${d.username && d.username !== "Khách" ? "@" + d.username : "Khách"} (${d.deviceLabel || "Thiết bị"})`
+    : `Thiết bị ${deviceId}`;
+  $("adminChatTargetName").textContent = displayName;
+  const stTxt = st === "online" ? "Đang online" : (st === "away" ? "Tab ẩn" : "Đã offline");
+  $("adminChatTargetMeta").textContent = `${stTxt} • ${d?.page || "Không rõ vị trí"} • ${deviceId}`;
+}
+
+function renderAdminChatMessages(deviceId) {
+  const box = $("adminChatMessages");
+  if (!box) return;
+  const list = normalizeChatList(adminChatsMap[deviceId]);
+  if (!list.length) {
+    box.innerHTML = `<div class="muted small center" style="padding: 24px 0;">Chưa có tin nhắn nào. Hãy gửi tin nhắn đầu tiên tới thiết bị này!</div>`;
+    return;
+  }
+  const latestMs = list[list.length - 1]?.createdAtMs || Date.now();
+  adminChatReadMap[deviceId] = Math.max(Number(adminChatReadMap[deviceId] || 0), latestMs);
+  writeLS(STORAGE.ADMIN_CHAT_READ, adminChatReadMap);
+  updateOnlineBadges();
+
+  box.innerHTML = list.map((m) => {
+    const isAdminMsg = m.sender === "admin";
+    return `
+      <div class="chat-bubble-row ${isAdminMsg ? "from-me" : "from-other"}">
+        <div class="chat-bubble-meta">${isAdminMsg ? "Bạn (Admin)" : esc(m.senderName)} • ${esc(fmtClockTime(m.createdAtMs))}</div>
+        <div class="chat-bubble">${esc(m.text)}</div>
+      </div>
+    `;
+  }).join("");
+  box.scrollTop = box.scrollHeight;
+}
+
+function openAdminChatModal(deviceId) {
+  if (!isAdmin() || !deviceId) return;
+  activeAdminChatDeviceId = deviceId;
+  updateAdminChatHeader(deviceId);
+  renderAdminChatMessages(deviceId);
+  $("adminChatModal").classList.remove("hidden");
+  $("adminChatInput").focus();
+  renderAdminOnlineTable();
+}
+
+function closeAdminChatModal() {
+  activeAdminChatDeviceId = null;
+  const m = $("adminChatModal");
+  if (m) m.classList.add("hidden");
+}
+
+async function sendAdminChatMessage(text) {
+  if (!isAdmin() || !activeAdminChatDeviceId) return;
+  const clean = String(text || "").trim();
+  if (!clean) return;
+  const devId = activeAdminChatDeviceId;
+  const entry = {
+    sender: "admin",
+    senderName: "Admin",
+    text: clean.slice(0, 600),
+    createdAtMs: Date.now()
+  };
+  const res = await fbDbRequest(`device_chats/${encodeURIComponent(devId)}`, {
+    method: "POST",
+    body: entry
+  }, true);
+  const key = res?.name || `a_${Date.now()}`;
+  adminChatsMap[devId] = adminChatsMap[devId] || {};
+  adminChatsMap[devId][key] = entry;
+  adminChatReadMap[devId] = entry.createdAtMs;
+  writeLS(STORAGE.ADMIN_CHAT_READ, adminChatReadMap);
+  renderAdminChatMessages(devId);
+}
+
+async function clearAdminChatHistory() {
+  if (!isAdmin() || !activeAdminChatDeviceId) return;
+  const devId = activeAdminChatDeviceId;
+  if (!confirm("Xóa toàn bộ lịch sử trò chuyện với thiết bị này trên Database?")) return;
+  try {
+    await fbDbRequest(`device_chats/${encodeURIComponent(devId)}`, { method: "DELETE" }, true);
+    delete adminChatsMap[devId];
+    renderAdminChatMessages(devId);
+    renderAdminOnlineTable();
+    toast("Đã xóa lịch sử trò chuyện trên Database.");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+/* ---------- 10. ADMIN TAB: THÔNG BÁO KHI MỚI VÀO TRANG & BUỘC CTRL+F5 ---------- */
+function populateBroadcastTab() {
+  const badge = $("wnStatusBadge");
+  const verBadge = $("frCurrentVerBadge");
+  if (verBadge) verBadge.textContent = `Bản hiện tại: v${APP_VERSION}`;
+
+  const wn = systemWelcomeNotice;
+  if ($("wnEnabled") && document.activeElement?.closest?.("#adminTabBroadcast") == null) {
+    $("wnEnabled").checked = Boolean(wn?.enabled);
+    $("wnOnce").checked = Boolean(wn?.showOncePerUpdate);
+    $("wnTitle").value = wn?.title || "";
+    $("wnType").value = wn?.type || "info";
+    $("wnBtnText").value = wn?.buttonText || "Đã hiểu";
+    $("wnMessage").value = wn?.message || "";
+  }
+  if (badge) {
+    if (wn?.enabled) {
+      badge.textContent = "Đang bật";
+      badge.className = "status-badge status-ok";
+    } else {
+      badge.textContent = "Đang tắt";
+      badge.className = "status-badge status-maint";
+    }
+  }
+  const wnTxt = $("wnStatusText");
+  if (wnTxt) {
+    wnTxt.textContent = wn?.updatedAt
+      ? `Lần lưu cuối lên Database: ${fmtDateTime(wn.updatedAt)} (${wn.enabled ? "Đang bật" : "Đang tắt"}${wn.showOncePerUpdate ? " • Hiện 1 lần/bản" : " • Hiện mỗi lần vào trang"}).`
+      : "Chưa có thông báo khi mới vào trang nào trên Database.";
+  }
+
+  const gbInput = $("globalBannerInput");
+  if (gbInput && document.activeElement !== gbInput) {
+    gbInput.value = systemAnnouncement?.text || "";
+  }
+
+  const frVerInput = $("frTargetVersion");
+  if (frVerInput && !frVerInput.value) {
+    frVerInput.value = systemForceReload?.targetVersion || APP_VERSION;
+  }
+
+  const sum = getOnlineSummary();
+  const frInfo = $("frInfoBox");
+  if (frInfo) {
+    frInfo.innerHTML = `Hiện có <strong>${sum.totalOnline}</strong> thiết bị đang kết nối (<strong>${sum.outdated}</strong> thiết bị ở bản cũ, <strong>${Math.max(0, sum.totalOnline - sum.outdated)}</strong> thiết bị ở bản v${esc(APP_VERSION)}). Khi bấm nút bên dưới, mọi máy đang mở trước thời điểm phát lệnh hoặc chạy bản cũ sẽ tự động xóa cache &amp; tải lại (Ctrl + F5).`;
+  }
+  const frLast = $("frLastIssuedText");
+  if (frLast) {
+    frLast.textContent = systemForceReload?.issuedAt
+      ? `Lệnh buộc Ctrl + F5 gần nhất: ${fmtDateTime(systemForceReload.issuedAt)} (Mục tiêu: v${systemForceReload.targetVersion || APP_VERSION}).`
+      : "Chưa có lệnh buộc Ctrl + F5 nào được phát trên Database.";
+  }
+}
+
+async function saveWelcomeNoticeToDb(pushLive = false) {
+  if (!isAdmin()) return openAuthModal("login");
+  const enabled = $("wnEnabled").checked;
+  const title = $("wnTitle").value.trim();
+  const message = $("wnMessage").value.trim();
+  if (enabled && !title && !message) {
+    toast("Vui lòng nhập tiêu đề hoặc nội dung thông báo!");
+    return;
+  }
+
+  const payload = {
+    enabled,
+    showOncePerUpdate: $("wnOnce").checked,
+    title: title || "Thông báo từ Admin",
+    message,
+    type: $("wnType").value || "info",
+    buttonText: $("wnBtnText").value.trim() || "Đã hiểu",
+    pushLive: Boolean(pushLive && enabled),
+    updatedAt: Date.now(),
+    updatedBy: session?.username || "admin"
+  };
+
+  try {
+    await fbDbRequest("system/welcomeNotice", { method: "PUT", body: payload }, true);
+    systemWelcomeNotice = payload;
+    populateBroadcastTab();
+    toast(pushLive && enabled
+      ? "Đã lưu & đẩy thông báo ngay tới tất cả máy đang online!"
+      : "Đã lưu thông báo khi mới vào trang lên Database!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+async function saveGlobalBannerToDb(text) {
+  if (!isAdmin()) return openAuthModal("login");
+  const clean = String(text || "").trim();
+  try {
+    const payload = { text: clean, updatedAt: Date.now(), updatedBy: session?.username || "admin" };
+    await fbDbRequest("system/announcement", { method: "PUT", body: payload }, true);
+    systemAnnouncement = payload;
+    applyBranding();
+    populateBroadcastTab();
+    toast(clean ? "Đã cập nhật Banner đầu trang lên Database!" : "Đã tắt Banner đầu trang trên Database!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+async function triggerGlobalForceReload() {
+  if (!isAdmin()) return openAuthModal("login");
+  const targetVersion = ($("frTargetVersion")?.value || "").trim() || APP_VERSION;
+  const reason = ($("frReason")?.value || "").trim() || "Quản trị viên vừa phát hành bản cập nhật mới. Trang sẽ tự động làm mới (Ctrl+F5)!";
+  const skipAdmin = $("frSkipAdmin") ? $("frSkipAdmin").checked : true;
+
+  if (!confirm(`Phát lệnh buộc Ctrl + F5 lên Database cho tất cả thiết bị đang kết nối ở bản cũ (mục tiêu: v${targetVersion})?`)) {
+    return;
+  }
+
+  const payload = {
+    token: `fr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    targetVersion,
+    reason,
+    skipAdmin,
+    issuedAt: Date.now(),
+    issuedBy: session?.username || "admin"
+  };
+
+  try {
+    if (skipAdmin) setLocalReloadToken(payload.token);
+    await fbDbRequest("system/forceReload", { method: "PUT", body: payload }, true);
+    systemForceReload = payload;
+    populateBroadcastTab();
+    renderAdminOnlineTable();
+    toast("Đã phát lệnh buộc Ctrl + F5 lên Database tới các thiết bị bản cũ!");
+  } catch (err) {
+    if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+    else toast(formatFbWriteError(err));
+  }
+}
+
+/* ---------- 11. BIND EVENTS FOR ALL NEW FEATURES ---------- */
+function bindNewFeatureEvents() {
+  // Welcome Notice Modal
+  $("wnModalCloseX")?.addEventListener("click", closeWelcomeNoticeModal);
+  $("wnModalConfirmBtn")?.addEventListener("click", closeWelcomeNoticeModal);
+  $("welcomeNoticeModal")?.addEventListener("click", (e) => {
+    if (e.target === $("welcomeNoticeModal")) closeWelcomeNoticeModal();
+  });
+
+  // Online Tab Toolbar
+  $("adminOnlineFilter")?.addEventListener("input", renderAdminOnlineTable);
+  $("showOfflineDevices")?.addEventListener("change", renderAdminOnlineTable);
+  $("refreshOnlineBtn")?.addEventListener("click", () => {
+    fetchRemotePresence(true);
+    fetchAdminCommands();
+    fetchAdminChats();
+  });
+  $("cleanOfflineBtn")?.addEventListener("click", cleanOfflineDevices);
+  $("quickForceReloadBtn")?.addEventListener("click", triggerGlobalForceReload);
+
+  // Kick Modal
+  $("kickModalCloseX")?.addEventListener("click", () => $("adminKickModal").classList.add("hidden"));
+  $("kickModalCancelBtn")?.addEventListener("click", () => $("adminKickModal").classList.add("hidden"));
+  $("adminKickModal")?.addEventListener("click", (e) => {
+    if (e.target === $("adminKickModal")) $("adminKickModal").classList.add("hidden");
+  });
+  $("kickModalConfirmBtn")?.addEventListener("click", confirmKickDevice);
+  $("kickReconnectBtn")?.addEventListener("click", () => window.location.reload());
+
+  // Admin Chat Modal
+  $("adminChatCloseBtn")?.addEventListener("click", closeAdminChatModal);
+  $("adminChatModal")?.addEventListener("click", (e) => {
+    if (e.target === $("adminChatModal")) closeAdminChatModal();
+  });
+  $("adminChatClearBtn")?.addEventListener("click", clearAdminChatHistory);
+  $("adminChatKickBtn")?.addEventListener("click", () => {
+    if (activeAdminChatDeviceId) openAdminKickModal(activeAdminChatDeviceId);
+  });
+  $("adminChatForceReloadBtn")?.addEventListener("click", () => {
+    if (activeAdminChatDeviceId) forceReloadSingleDevice(activeAdminChatDeviceId);
+  });
+  $("adminChatForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("adminChatInput");
+    const text = input.value.trim();
+    if (!text) return;
+    const btn = $("adminChatForm").querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await sendAdminChatMessage(text);
+      input.value = "";
+    } catch (err) {
+      if (err.status === 401 || err.message === "AUTH_REQUIRED") handleFbSessionExpired();
+      else toast(formatFbWriteError(err));
+    } finally {
+      if (btn) btn.disabled = false;
+      input.focus();
+    }
+  });
+
+  // Client Floating Chat
+  $("clientChatFab")?.addEventListener("click", () => {
+    clientChatOpen = true;
+    renderClientChatUI(false);
+    $("clientChatInput")?.focus();
+  });
+  $("clientChatMinimizeBtn")?.addEventListener("click", () => {
+    clientChatOpen = false;
+    renderClientChatUI(false);
+  });
+  $("clientChatForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("clientChatInput");
+    const text = input.value.trim();
+    if (!text) return;
+    const btn = $("clientChatForm").querySelector('button[type="submit"]');
+    if (btn) btn.disabled = true;
+    try {
+      await sendClientChatReply(text);
+      input.value = "";
+    } catch {
+      toast("Không gửi được tin nhắn lên Database — vui lòng thử lại.");
+    } finally {
+      if (btn) btn.disabled = false;
+      input.focus();
+    }
+  });
+
+  // Broadcast & Force Reload Tab
+  $("wnPreviewBtn")?.addEventListener("click", () => {
+    openWelcomeNoticeModal({
+      enabled: true,
+      title: $("wnTitle").value.trim() || "Thông báo từ Admin",
+      message: $("wnMessage").value.trim() || "(Nội dung thông báo xem trước)",
+      type: $("wnType").value || "info",
+      buttonText: $("wnBtnText").value.trim() || "Đã hiểu",
+      updatedAt: Date.now()
+    }, null, true);
+  });
+  $("wnSaveBtn")?.addEventListener("click", () => saveWelcomeNoticeToDb(false));
+  $("wnPushLiveBtn")?.addEventListener("click", () => saveWelcomeNoticeToDb(true));
+  $("saveGlobalBannerBtn")?.addEventListener("click", () => saveGlobalBannerToDb($("globalBannerInput").value));
+  $("clearGlobalBannerBtn")?.addEventListener("click", () => {
+    $("globalBannerInput").value = "";
+    saveGlobalBannerToDb("");
+  });
+  $("frTriggerBtn")?.addEventListener("click", triggerGlobalForceReload);
 }
 
 /* ===== START ===== */

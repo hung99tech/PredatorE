@@ -3,6 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
   <title>PedatorE — Roblox Script Hub & Music</title>
   <link rel="icon" type="image/jpeg" href="logo.jpg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -154,7 +156,7 @@
       <div class="admin-header">
         <div>
           <h2>🛡️ Bảng Điều Khiển Admin</h2>
-          <p class="muted">Đăng script mới, quản lý tài khoản và đồng bộ dữ liệu lên GitHub.</p>
+          <p class="muted">Đăng script mới, theo dõi thiết bị online, chat/kick trực tiếp, buộc Ctrl+F5 và đồng bộ Database.</p>
         </div>
         <button id="adminBackHomeBtn" class="btn btn-ghost btn-sm" type="button">← Về trang chủ</button>
       </div>
@@ -164,6 +166,8 @@
         <button class="admin-tab" data-tab="upload" type="button">Đăng / Sửa Script</button>
         <button class="admin-tab" data-tab="scripts" type="button">Quản lý Script</button>
         <button class="admin-tab" data-tab="users" type="button">Tài khoản</button>
+        <button class="admin-tab" data-tab="online" type="button">🟢 Thiết bị Online <span id="adminOnlineBadge" class="tab-badge">0</span><span id="adminChatUnreadBadge" class="tab-badge unread hidden">0</span></button>
+        <button class="admin-tab" data-tab="broadcast" type="button">📢 Thông báo &amp; Cập nhật</button>
         <button class="admin-tab" data-tab="settings" type="button">Cài đặt &amp; GitHub</button>
       </div>
 
@@ -174,6 +178,7 @@
           <div class="ov-card"><span>Tổng lượt copy</span><strong id="ovCopies">0</strong></div>
           <div class="ov-card"><span>Tổng lượt xem</span><strong id="ovViews">0</strong></div>
           <div class="ov-card"><span>Tài khoản đã tạo</span><strong id="ovUsers">1</strong></div>
+          <div class="ov-card ov-card-live"><span>Thiết bị đang online</span><strong id="ovOnline">0</strong></div>
         </div>
         <div class="glass-card note-card">
           <h4>Lưu ý nhanh cho GitHub Pages</h4>
@@ -271,6 +276,139 @@
             </thead>
             <tbody id="adminUserTable"></tbody>
           </table>
+        </div>
+      </div>
+
+      <!-- Tab: Thiết bị Online (Live Presence, Kick & Chat) -->
+      <div id="adminTabOnline" class="admin-pane hidden">
+        <div class="online-summary-strip">
+          <div class="ov-card ov-card-live"><span>Đang xem trang</span><strong id="onlActiveCount">0</strong></div>
+          <div class="ov-card"><span>Tab ẩn (nền)</span><strong id="onlAwayCount">0</strong></div>
+          <div class="ov-card ov-card-warn"><span>Đang ở bản cũ</span><strong id="onlOutdatedCount">0</strong></div>
+          <div class="ov-card"><span>Tin nhắn chưa đọc</span><strong id="onlUnreadCount">0</strong></div>
+        </div>
+
+        <div class="online-toolbar glass-card">
+          <input id="adminOnlineFilter" type="search" placeholder="Lọc theo tên tài khoản, thiết bị, trang đang xem, mã máy..." />
+          <label class="check online-check">
+            <input id="showOfflineDevices" type="checkbox" />
+            <span>Hiện cả máy đã rời đi</span>
+          </label>
+          <div class="online-toolbar-actions">
+            <button id="quickForceReloadBtn" class="btn btn-xs btn-warn" type="button" title="Buộc tất cả thiết bị bản cũ tải lại (Ctrl+F5)">⚡ Buộc Ctrl+F5 bản cũ</button>
+            <button id="refreshOnlineBtn" class="btn btn-xs btn-ghost" type="button">↻ Làm mới</button>
+            <button id="cleanOfflineBtn" class="btn btn-xs btn-danger" type="button">🧹 Dọn máy offline</button>
+          </div>
+        </div>
+
+        <div class="table-wrap glass-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Trạng thái &amp; Mã máy</th>
+                <th>Người dùng</th>
+                <th>Thiết bị / Trình duyệt</th>
+                <th>Đang ở trang &amp; Phiên bản</th>
+                <th>Hoạt động</th>
+                <th>Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="adminOnlineTable">
+              <tr><td colspan="6" class="muted small">Đang tải danh sách thiết bị đang online từ Database...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Tab: Thông báo khi mới vào trang & Buộc Ctrl+F5 -->
+      <div id="adminTabBroadcast" class="admin-pane hidden">
+        <div class="glass-card admin-form">
+          <div class="section-head-row">
+            <div>
+              <h3>📢 Thông báo của Admin khi mới vào trang</h3>
+              <p class="muted small">Hiển thị hộp thoại thông báo từ Quản trị viên cho mọi khách truy cập khi vừa mở trang web (đồng bộ trực tiếp qua Database).</p>
+            </div>
+            <span id="wnStatusBadge" class="status-badge status-maint">Đang tắt</span>
+          </div>
+
+          <div class="check-row">
+            <label class="check"><input id="wnEnabled" type="checkbox" /> Bật thông báo khi mới vào trang</label>
+            <label class="check"><input id="wnOnce" type="checkbox" /> Chỉ hiện 1 lần cho mỗi bản thông báo mới</label>
+          </div>
+
+          <div class="form-row-3">
+            <label>Tiêu đề thông báo *
+              <input id="wnTitle" type="text" maxlength="100" placeholder="VD: Thông báo cập nhật mới!" />
+            </label>
+            <label>Kiểu hiển thị
+              <select id="wnType">
+                <option value="info">📢 Thông báo chung</option>
+                <option value="update">🚀 Cập nhật mới</option>
+                <option value="warning">⚠️ Lưu ý / Bảo trì</option>
+                <option value="event">🎉 Sự kiện đặc biệt</option>
+              </select>
+            </label>
+            <label>Chữ trên nút đóng
+              <input id="wnBtnText" type="text" maxlength="32" value="Đã hiểu" placeholder="Đã hiểu" />
+            </label>
+          </div>
+
+          <label>Nội dung thông báo *
+            <textarea id="wnMessage" rows="4" maxlength="1500" placeholder="Nhập lời nhắn của Admin dành cho người truy cập khi mới vào trang..."></textarea>
+          </label>
+
+          <div id="wnStatusText" class="muted small">Chưa có thông báo nào được lưu trên Database.</div>
+
+          <div class="form-actions">
+            <button id="wnPreviewBtn" class="btn btn-ghost btn-sm" type="button">👁 Xem trước</button>
+            <button id="wnSaveBtn" class="btn btn-primary btn-sm" type="button">💾 Lưu thông báo lên Database</button>
+            <button id="wnPushLiveBtn" class="btn btn-warn btn-sm" type="button">📣 Lưu &amp; Đẩy ngay tới máy đang online</button>
+          </div>
+        </div>
+
+        <div class="glass-card admin-form" style="margin-top: 16px;">
+          <h3>📌 Banner đầu trang (Đồng bộ Database cho tất cả thiết bị)</h3>
+          <p class="muted small">Thanh thông báo chạy ngang trên cùng website — cập nhật một lần, mọi thiết bị thấy ngay.</p>
+          <label>Nội dung Banner (để trống để tắt banner trên tất cả máy)
+            <input id="globalBannerInput" type="text" maxlength="240" placeholder="VD: Đã thêm 3 script mới • Nhấn vào để xem ngay!" />
+          </label>
+          <div class="form-actions">
+            <button id="saveGlobalBannerBtn" class="btn btn-primary btn-sm" type="button">💾 Lưu Banner lên Database</button>
+            <button id="clearGlobalBannerBtn" class="btn btn-ghost btn-sm" type="button">✕ Tắt Banner</button>
+          </div>
+        </div>
+
+        <div class="glass-card admin-form" style="margin-top: 16px;">
+          <div class="section-head-row">
+            <div>
+              <h3>⚡ Buộc Ctrl + F5 cho các thiết bị ở bản cập nhật cũ</h3>
+              <p class="muted small">Ép trình duyệt xóa cache và tải lại toàn bộ trang web (tương đương Ctrl + F5) đối với các thiết bị đang mở bản cũ.</p>
+            </div>
+            <span id="frCurrentVerBadge" class="chip-badge">Bản hiện tại: v2.1.0</span>
+          </div>
+
+          <div id="frInfoBox" class="info-callout">
+            Đang thống kê phiên bản các thiết bị kết nối...
+          </div>
+
+          <div class="form-row-2">
+            <label>Phiên bản mục tiêu (để mặc định hoặc nhập bản mới vừa đẩy lên)
+              <input id="frTargetVersion" type="text" placeholder="VD: 2.1.0" />
+            </label>
+            <label>Lời nhắn hiển thị trước khi tải lại
+              <input id="frReason" type="text" maxlength="160" value="Quản trị viên vừa phát hành bản cập nhật mới. Trang sẽ tự động làm mới (Ctrl+F5)!" />
+            </label>
+          </div>
+
+          <div class="check-row">
+            <label class="check"><input id="frSkipAdmin" type="checkbox" checked /> Không tải lại máy Admin đang bấm lệnh</label>
+          </div>
+
+          <div id="frLastIssuedText" class="muted small">Chưa có lệnh buộc Ctrl + F5 nào được phát.</div>
+
+          <div class="form-actions">
+            <button id="frTriggerBtn" class="btn btn-warn" type="button">⚡ Buộc Ctrl + F5 tất cả thiết bị bản cũ</button>
+          </div>
         </div>
       </div>
 
@@ -569,6 +707,135 @@
       <button id="banExitBtn" class="btn ban-exit-btn full" type="button">
         Thoát ngay
       </button>
+    </div>
+  </div>
+
+  <!-- ========== MODAL THÔNG BÁO CỦA ADMIN KHI MỚI VÀO TRANG ========== -->
+  <div id="welcomeNoticeModal" class="overlay-modal hidden" role="dialog" aria-modal="true" aria-labelledby="wnModalTitle">
+    <div id="wnModalCard" class="glass-dialog welcome-dialog wn-type-info">
+      <button id="wnModalCloseX" class="icon-btn modal-x" type="button" aria-label="Đóng thông báo">×</button>
+      <div class="wn-head">
+        <div id="wnModalIcon" class="wn-icon" aria-hidden="true">📢</div>
+        <div>
+          <span id="wnModalBadge" class="chip-badge">Thông báo từ Admin</span>
+          <h2 id="wnModalTitle">Thông báo từ Quản trị viên</h2>
+        </div>
+      </div>
+      <div id="wnModalMessage" class="wn-message"></div>
+      <div class="wn-foot">
+        <span id="wnModalTime" class="muted small"></span>
+        <button id="wnModalConfirmBtn" class="btn btn-primary" type="button">Đã hiểu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== ADMIN MODAL: KICK THIẾT BỊ ========== -->
+  <div id="adminKickModal" class="overlay-modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminKickTitle">
+    <div class="glass-dialog kick-cfg-dialog">
+      <button id="kickModalCloseX" class="icon-btn modal-x" type="button" aria-label="Đóng">×</button>
+      <h3 id="adminKickTitle">⛔ Kick thiết bị khỏi trang web</h3>
+      <p id="kickTargetInfo" class="muted small" style="margin: 6px 0 14px;"></p>
+
+      <div class="admin-form">
+        <label>Lý do kick (hiển thị trên màn hình máy đó)
+          <input id="kickReasonInput" type="text" maxlength="200" value="Bạn đã bị quản trị viên kick khỏi trang web." />
+        </label>
+        <label>Thời gian chặn kết nối lại
+          <select id="kickDurationSelect">
+            <option value="0">Kick 1 lần (chặn 15 giây rồi cho vào lại)</option>
+            <option value="1">Kick &amp; chặn tạm 1 phút</option>
+            <option value="5">Kick &amp; chặn tạm 5 phút</option>
+            <option value="15">Kick &amp; chặn tạm 15 phút</option>
+            <option value="60">Kick &amp; chặn tạm 1 giờ</option>
+            <option value="-1">Kick &amp; giữ khóa tới khi Admin gỡ</option>
+          </select>
+        </label>
+        <div class="form-actions" style="justify-content: flex-end;">
+          <button id="kickModalCancelBtn" class="btn btn-ghost btn-sm" type="button">Hủy</button>
+          <button id="kickModalConfirmBtn" class="btn btn-danger btn-sm" type="button">⛔ Xác nhận Kick</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ========== ADMIN MODAL: TRÒ CHUYỆN 1-1 VỚI THIẾT BỊ ========== -->
+  <div id="adminChatModal" class="overlay-modal hidden" role="dialog" aria-modal="true" aria-labelledby="adminChatTargetName">
+    <div class="glass-dialog chat-admin-dialog">
+      <div class="chat-modal-head">
+        <div class="chat-target-wrap">
+          <span id="adminChatOnlineDot" class="presence-dot offline"></span>
+          <div>
+            <h3 id="adminChatTargetName">Trò chuyện với thiết bị</h3>
+            <div id="adminChatTargetMeta" class="muted small"></div>
+          </div>
+        </div>
+        <div class="chat-head-actions">
+          <button id="adminChatForceReloadBtn" class="btn btn-xs btn-warn" type="button" title="Buộc Ctrl+F5 riêng máy này">🔄 F5</button>
+          <button id="adminChatKickBtn" class="btn btn-xs btn-danger" type="button" title="Kick máy này">⛔ Kick</button>
+          <button id="adminChatClearBtn" class="btn btn-xs btn-ghost" type="button" title="Xóa lịch sử trò chuyện">🗑</button>
+          <button id="adminChatCloseBtn" class="icon-btn sm" type="button" aria-label="Đóng">×</button>
+        </div>
+      </div>
+
+      <div id="adminChatMessages" class="chat-messages">
+        <div class="muted small center" style="padding: 24px 0;">Chưa có tin nhắn nào. Hãy gửi tin nhắn đầu tiên tới thiết bị này!</div>
+      </div>
+
+      <form id="adminChatForm" class="chat-input-bar">
+        <input id="adminChatInput" type="text" maxlength="550" autocomplete="off" placeholder="Nhập tin nhắn gửi tới thiết bị này..." />
+        <button class="btn btn-sm btn-primary" type="submit">Gửi</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ========== FLOATING CHAT VỚI ADMIN (PHÍA NGƯỜI DÙNG / THIẾT BỊ) ========== -->
+  <button id="clientChatFab" class="client-chat-fab hidden" type="button" title="Tin nhắn từ Admin">
+    <span>💬</span>
+    <span id="clientChatUnreadBadge" class="fab-unread hidden">0</span>
+  </button>
+
+  <aside id="clientChatWidget" class="client-chat-widget hidden" aria-label="Trò chuyện với Quản trị viên">
+    <div class="cc-head">
+      <div class="cc-brand">
+        <span class="presence-dot online"></span>
+        <div>
+          <strong>Trò chuyện với Admin</strong>
+          <div class="muted" style="font-size: 0.7rem;">Hỗ trợ trực tiếp • PedatorE</div>
+        </div>
+      </div>
+      <button id="clientChatMinimizeBtn" class="icon-btn sm" type="button" title="Thu gọn">▼</button>
+    </div>
+    <div id="clientChatMessages" class="chat-messages cc-messages"></div>
+    <form id="clientChatForm" class="chat-input-bar cc-form">
+      <input id="clientChatInput" type="text" maxlength="550" autocomplete="off" placeholder="Nhắn tin trả lời Admin..." />
+      <button class="btn btn-xs btn-primary" type="submit">Gửi</button>
+    </form>
+  </aside>
+
+  <!-- ========== MÀN HÌNH KHI THIẾT BỊ BỊ KICK ========== -->
+  <div id="kickOverlay" class="kick-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="kickOverlayTitle">
+    <div class="kick-card">
+      <div class="kick-icon-ring" aria-hidden="true">⛔</div>
+      <span class="kick-pill">NGẮT KẾT NỐI TỪ QUẢN TRỊ VIÊN</span>
+      <h2 id="kickOverlayTitle">Thiết bị của bạn đã bị Kick!</h2>
+      <p id="kickOverlayReason" class="kick-reason">Bạn đã bị quản trị viên kick khỏi trang web.</p>
+      <div id="kickOverlayMeta" class="muted small"></div>
+      <div id="kickCountdownWrap" class="kick-countdown-box">
+        <span id="kickCountdownText">Vui lòng chờ 15 giây...</span>
+      </div>
+      <button id="kickReconnectBtn" class="btn btn-primary full" type="button" disabled>🔄 Vào lại trang web</button>
+    </div>
+  </div>
+
+  <!-- ========== MÀN HÌNH BUỘC CTRL + F5 (CẬP NHẬT MỚI) ========== -->
+  <div id="forceReloadOverlay" class="force-reload-overlay hidden" role="alertdialog" aria-modal="true" aria-labelledby="frOverlayTitle">
+    <div class="fr-card">
+      <div class="fr-spinner" aria-hidden="true"></div>
+      <span class="chip-badge">CẬP NHẬT HỆ THỐNG • CTRL + F5</span>
+      <h2 id="frOverlayTitle">Đang làm mới lên phiên bản mới</h2>
+      <p id="frOverlayReason" class="muted">Quản trị viên vừa phát hành bản cập nhật mới. Trang sẽ tự động tải lại để xóa cache cũ.</p>
+      <div class="fr-countdown">Tự động tải lại sau <strong id="frCountdownNum">3</strong> giây...</div>
+      <button id="frReloadNowBtn" class="btn btn-primary full" type="button">⚡ Tải lại ngay (Ctrl + F5)</button>
     </div>
   </div>
 
